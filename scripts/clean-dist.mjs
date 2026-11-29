@@ -22,7 +22,6 @@ function rm(p) {
       fs.mkdirSync(trashRoot, { recursive: true });
       const to = path.join(trashRoot, path.basename(p) + '-' + Math.random().toString(36).slice(2, 6));
       fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.renameSync(p, to);
       try { fs.rmSync(to, { recursive: true, force: true }); } catch (e2) {}
       console.log('[clean] 已移出并清理：' + path.basename(p));
@@ -41,6 +40,7 @@ if (!fs.existsSync(dist)) {
 
 let n = 0;
 let mb = 0;
+const failed = [];
 for (const name of fs.readdirSync(dist)) {
   if (KEEP.has(name)) { console.log('[clean] 保留数据目录 ' + name); continue; }
   const p = path.join(dist, name);
@@ -50,8 +50,17 @@ for (const name of fs.readdirSync(dist)) {
     else if (st.isDirectory()) mb += dirSize(p) / 1048576;
   } catch (e) {}
   if (rm(p)) n += 1;
+  else failed.push(name);
 }
 console.log('[clean] 清理 ' + n + ' 项，约 ' + mb.toFixed(0) + ' MB');
+
+if (failed.length) {
+  console.log('[clean] 有 ' + failed.length + ' 项删不掉：' + failed.join('、'));
+  console.log('[clean] 原因通常是文件被占用：正在运行的小兔助手.exe，或上一次打包还没结束。');
+  console.log('[clean] 关掉程序（任务管理器里结束 小兔助手.exe），确认没有其他打包进程后重试。');
+  // 立刻停下：继续打包只会在 electron-builder 那里报 EBUSY，看不出真正原因
+  process.exit(1);
+}
 
 function dirSize(dir) {
   let total = 0;

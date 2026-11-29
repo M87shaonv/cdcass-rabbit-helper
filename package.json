@@ -36,7 +36,7 @@
     "productName": "小兔助手",
     "asar": false,
     "npmRebuild": false,
-    "compression": "maximum",
+    "compression": "normal",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -71,6 +71,8 @@
         }
       ]
     },
-    "artifactName": "小兔助手-${version}-win.${ext}"
+    "artifactName": "小兔助手-${version}-win.${ext}",
+    "electronDist": "node_modules/electron/dist",
+    "electronVersion": "45.5.0"
   }
 }
