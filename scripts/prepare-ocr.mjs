@@ -23,8 +23,10 @@ const pyUrls = [
   'https://www.python.org/ftp/python/3.10.11/' + PY_NAME,
 ].filter(Boolean);
 
-// 只保留分类识别链路的依赖：cv2 只在检测/滑块路径用到，sympy/mpmath 只在 onnxruntime 工具脚本里，pip/setuptools 运行时不需要
-const SKIP_TOP = new Set(['pip', 'setuptools', 'pkg_resources', 'sympy', 'mpmath', 'cv2', '__pycache__']);
+// 只裁掉运行时真用不到的：sympy/mpmath 是 onnxruntime 工具脚本的依赖，pip/setuptools 装包用。
+// cv2 绝对不能裁：ddddocr 1.6 在 import 阶段就会 from ..preprocessing.color_filter import ColorFilter，
+// 那里直接 cv2 = safe_import_opencv()，缺了就是 ImportError（曾经因为裁掉它导致别人的机器 OCR 全废）。
+const SKIP_TOP = new Set(['pip', 'setuptools', 'pkg_resources', 'sympy', 'mpmath', '__pycache__']);
 const SKIP_MODELS = new Set(['common_old.onnx', 'common_det.onnx']);
 
 const log = (m) => console.log('[ocr] ' + m);
@@ -107,23 +109,60 @@ async function main() {
   unzip(pyZip, path.join(stage, 'python'));
   copyTree(path.join(src, '.venv', 'Lib', 'site-packages'), path.join(stage, 'python', 'Lib', 'site-packages'));
   fs.copyFileSync(path.join(src, 'ddddocr_server.py'), path.join(stage, 'ddddocr_server.py'));
+  // opencv 自带 29MB 的 opencv_videoio_ffmpeg*.dll，只给 VideoCapture 用；验证码识别只走 cvtColor/resize。
+  // 删掉能省 29MB，删完的自检会立刻验证 cv2 仍可导入，真删坏了打包会失败。
+  for (const cv2dir of [path.join(stage, 'python', 'Lib', 'site-packages', 'cv2')]) {
+    if (!fs.existsSync(cv2dir)) continue;
+    for (const f of fs.readdirSync(cv2dir)) {
+      if (/^opencv_videoio_ffmpeg.*\.dll$/i.test(f)) {
+        fs.rmSync(path.join(cv2dir, f), { force: true });
+        log('已裁掉 cv2 的视频解码库 ' + f);
+      }
+    }
+  }
   // 嵌入版默认不加载 site-packages，这里打开；路径相对 python.exe，随包可迁移
   fs.writeFileSync(path.join(stage, 'python', 'python310._pth'), 'python310.zip\n.\nLib\\site-packages\nimport site\n');
+
+  // VC++ 运行库：onnxruntime 的 pyd 依赖 MSVCP140/MSVCP140_1/VCRUNTIME140_1，python310.dll 依赖 VCRUNTIME140。
+  // 目标机器没装 VC++ 2015-2022 运行库时，python.exe 直接起不来（0xC0000135）或 import 失败，OCR 就废了。
+  // 这里把整套运行库都放进包里：python 目录（exe 所在目录，加载器第一优先）+ onnxruntime/capi
+  // （pyd 所在目录优先），两条搜索路径都覆盖。缺任何一个都算打包失败，不能静默放过。
+  const VC_DLLS = [
+    'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
+    'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'concrt140.dll',
+  ];
+  const sys32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  const capiDir = path.join(stage, 'python', 'Lib', 'site-packages', 'onnxruntime', 'capi');
+  const vcAdded = [];
+  const vcMissing = [];
+  for (const d of VC_DLLS) {
+    const from = path.join(sys32, d);
+    if (!fs.existsSync(from)) { vcMissing.push(d); continue; }
+    fs.copyFileSync(from, path.join(stage, 'python', d));
+    if (fs.existsSync(capiDir)) fs.copyFileSync(from, path.join(capiDir, d));
+    vcAdded.push(d);
+  }
+  if (vcAdded.length) log('已内置 VC++ 运行库：' + vcAdded.join(', '));
+  if (vcMissing.length) log('警告：本机缺少 ' + vcMissing.join(', ') + '，打包后的 OCR 在无 VC++ 运行库的机器上可能起不来');
 
   const hash = crypto.createHash('sha1');
   hash.update(fs.readFileSync(path.join(src, 'ddddocr_server.py')));
   const ddInfo = fs.readdirSync(path.join(src, '.venv', 'Lib', 'site-packages')).find((n) => /^ddddocr-.*\.dist-info$/.test(n));
   if (ddInfo) hash.update(fs.readFileSync(path.join(src, '.venv', 'Lib', 'site-packages', ddInfo, 'METADATA')));
+  // VC 运行库也参与版本号：换了一份 DLL，客户端就该重新解压
+  for (const d of vcAdded) hash.update(fs.readFileSync(path.join(sys32, d)));
   hash.update(PY_NAME);
   const version = 'ocr-' + hash.digest('hex').slice(0, 10);
-  fs.writeFileSync(path.join(stage, 'bundle.json'), JSON.stringify({ version, python: '3.10.11', builtAt: new Date().toISOString() }, null, 2) + '\n');
+  fs.writeFileSync(path.join(stage, 'bundle.json'), JSON.stringify({ version, python: '3.10.11', builtAt: new Date().toISOString(), vcRuntime: vcAdded }, null, 2) + '\n');
 
   // 自检：从无关的 cwd 起一个全新进程，验证嵌入运行时能加载 ddddocr 并建模型
   const pyExe = path.join(stage, 'python', 'python.exe');
-  const code = "import sys, ddddocr; ddddocr.DdddOcr(show_ad=False, beta=True); print('ok', sys.version.split()[0])";
+  // PYTHONNOUSERSITE=1 是关键：本机 %APPDATA%\Python 的 site-packages 里可能装着 cv2，
+  // 不关掉用户目录就会"自检通过、别人的机器上照样缺"，之前就是这么漏掉的。
+  const code = "import sys, cv2, ddddocr; ddddocr.DdddOcr(show_ad=False, beta=True); print('ok', sys.version.split()[0], 'cv2', cv2.__version__)";
   const r = spawnSync(pyExe, ['-c', code], {
     cwd: os.tmpdir(), encoding: 'utf8', windowsHide: true,
-    env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: '1' }),
+    env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1' }),
   });
   if (r.status !== 0) fail('自检失败：' + ((r.stderr || r.stdout || '').trim() || 'exit ' + r.status));
   log('自检通过：' + (r.stdout || '').trim());

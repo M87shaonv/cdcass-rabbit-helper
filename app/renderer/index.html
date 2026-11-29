@@ -67,6 +67,8 @@
     <section class="platforms" aria-label="平台列表">
       <div class="platforms-head">
         <h2>平台</h2>
+        <span class="spacer"></span>
+        <button class="btn-sm" id="add-site" type="button">添加域名</button>
       </div>
       <div class="platform-list" id="platforms"></div>
     </section>
@@ -113,6 +115,11 @@
           <span class="opt-name">自动识别验证码</span>
           <span class="switch"><input id="ocr-auto" type="checkbox" checked aria-label="自动识别验证码"><span class="track"></span></span>
         </label>
+        <div class="opt-row">
+          <span class="opt-name">识别服务</span>
+          <button class="link-btn" id="ocr-retry" type="button" hidden>重试</button>
+          <span class="opt-state" id="ocr-state" data-tone="ok">已就绪</span>
+        </div>
       </div>
       <div class="card">
         <div class="card-title">浏览器</div>
@@ -153,6 +160,34 @@
     <button class="btn primary" id="settings-done" type="button">完成</button>
   </div>
 </div>
+</div>
+
+<div class="settings-layer" id="site-layer" hidden>
+  <div class="settings-scrim" id="site-scrim"></div>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="site-title">
+    <div class="dialog-head">
+      <h3 id="site-title">添加域名</h3>
+      <button class="icon-btn" id="site-close" type="button" aria-label="关闭">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="dialog-body">
+      <div class="field">
+        <label for="site-host">域名</label>
+        <input id="site-host" type="text" spellcheck="false" autocomplete="off" placeholder="cdcas.example.edu.cn">
+      </div>
+      <div class="field">
+        <label for="site-name">名称</label>
+        <input id="site-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" placeholder="选填，例如 成都文理">
+      </div>
+      <p class="err" id="site-err" hidden></p>
+    </div>
+    <div class="dialog-foot">
+      <span class="spacer"></span>
+      <button class="btn-sm" id="site-cancel" type="button">取消</button>
+      <button class="btn primary" id="site-save" type="button">添加</button>
+    </div>
+  </div>
 </div>
 
 <div class="scrim" id="scrim" hidden></div>
@@ -453,6 +488,14 @@
     add.dataset.act = 'add';
     add.dataset.platform = p.key;
     card.appendChild(add);
+    // 自定义域名：没有账号时可以整个移除
+    if (p.builtin === false && !p.accounts.length) {
+      const rm = el('button', 'danger-link site-remove', '移除这个域名');
+      rm.type = 'button';
+      rm.dataset.act = 'remove-site';
+      rm.dataset.platform = p.key;
+      card.appendChild(rm);
+    }
     return card;
   }
 
@@ -904,6 +947,12 @@
     $('d-ocr').dataset.tone = tone;
     $('d-ocr').title = o.reason || '';
     $('d-ocr-retry').hidden = o.state !== 'error';
+    // 设置页同一份状态：ocr 起不来时用户第一眼就能看到，而不是等登录时才发现要手打验证码
+    const st = $('ocr-state');
+    st.textContent = text;
+    st.dataset.tone = tone === 'neutral' ? '' : tone;
+    st.title = o.reason || '';
+    $('ocr-retry').hidden = o.state !== 'error';
   }
   function closeDrawer() {
     $('scrim').hidden = true;
@@ -988,6 +1037,7 @@
       else if (act === 'stop-all') window.cdas.stop({ platform: btn.dataset.platform });
       else if (act === 'acc-start') startAccount(btn.dataset.platform, btn.dataset.id);
       else if (act === 'acc-stop') window.cdas.stop({ platform: btn.dataset.platform, accountId: btn.dataset.id });
+      else if (act === 'remove-site') removeSite(btn.dataset.platform);
       return;
     }
     const row = e.target.closest('.account-row');
@@ -1089,12 +1139,16 @@
     cfg.ocrAuto = r.ocrAuto !== false;
     if (r.ocr) { cfg.ocr = r.ocr; renderOcrChip(); }
   });
-  $('d-ocr-retry').addEventListener('click', async () => {
+  async function retryOcr() {
     $('d-ocr-retry').disabled = true;
+    $('ocr-retry').disabled = true;
     const r = await window.cdas.ocrRestart();
     $('d-ocr-retry').disabled = false;
+    $('ocr-retry').disabled = false;
     if (r) { cfg.ocr = { state: r.state, base: r.base, reason: r.reason }; renderOcrChip(); }
-  });
+  }
+  $('d-ocr-retry').addEventListener('click', retryOcr);
+  $('ocr-retry').addEventListener('click', retryOcr);
   $('style-reset').addEventListener('click', async () => {
     $('style-size').value = '100';
     $('style-opacity').value = '100';
@@ -1109,6 +1163,56 @@
     const r = await window.cdas.setPrefs({ ocrAuto: true });
     cfg.ocrAuto = r.ocrAuto !== false;
   });
+  // —— 自定义域名 ——
+  function siteOpen(open) {
+    $('site-layer').hidden = !open;
+    if (open) {
+      $('site-err').hidden = true;
+      $('site-host').value = '';
+      $('site-name').value = '';
+      $('site-host').focus();
+    }
+  }
+  async function removeSite(key) {
+    const p = platforms.find((x) => x.key === key);
+    if (!p) return;
+    const r = await window.cdas.siteRemove({ key });
+    if (!r || !r.ok) {
+      siteOpen(true);
+      $('site-host').value = key;
+      $('site-err').textContent = (r && r.error) || '移除失败';
+      $('site-err').hidden = false;
+      return;
+    }
+    await refresh();
+  }
+  $('add-site').addEventListener('click', () => siteOpen(true));
+  $('site-close').addEventListener('click', () => siteOpen(false));
+  $('site-cancel').addEventListener('click', () => siteOpen(false));
+  $('site-scrim').addEventListener('click', () => siteOpen(false));
+  async function siteSubmit() {
+    const host = $('site-host').value.trim();
+    const name = $('site-name').value.trim();
+    if (!host) {
+      $('site-err').textContent = '请填写域名';
+      $('site-err').hidden = false;
+      return;
+    }
+    $('site-save').disabled = true;
+    const r = await window.cdas.siteAdd({ host, name });
+    $('site-save').disabled = false;
+    if (!r || !r.ok) {
+      $('site-err').textContent = (r && r.error) || '添加失败';
+      $('site-err').hidden = false;
+      return;
+    }
+    siteOpen(false);
+    await refresh();
+  }
+  $('site-save').addEventListener('click', siteSubmit);
+  $('site-host').addEventListener('keydown', (e) => { if (e.key === 'Enter') siteSubmit(); });
+  $('site-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') siteSubmit(); });
+
   // —— 设置面板 ——
   function setPop(open) {
     $('settings-layer').hidden = !open;
@@ -1124,6 +1228,7 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (!$('site-layer').hidden) { siteOpen(false); $('add-site').focus(); return; }
     if (settingsOpen()) { setPop(false); $('pet-style').focus(); return; }
     if (!$('expand-view').hidden) { closeExpand(); return; }
     if (!$('drawer').hidden) closeDrawer();

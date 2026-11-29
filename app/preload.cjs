@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('cdas', {
   saveAccount: (payload) => ipcRenderer.invoke('account:save', payload),
   deleteAccount: (payload) => ipcRenderer.invoke('account:delete', payload),
   setPrefs: (payload) => ipcRenderer.invoke('prefs:set', payload),
+  siteAdd: (payload) => ipcRenderer.invoke('site:add', payload),
+  siteRemove: (payload) => ipcRenderer.invoke('site:remove', payload),
   prefsSet: (payload) => ipcRenderer.invoke('prefs:set', payload),
   start: (payload) => ipcRenderer.invoke('flow:start', typeof payload === 'string' ? { platform: payload } : payload),
   stop: (payload) => ipcRenderer.invoke('flow:stop', typeof payload === 'string' ? { platform: payload } : payload),

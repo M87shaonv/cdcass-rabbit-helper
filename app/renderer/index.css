@@ -432,6 +432,30 @@ main {
 }
 .opt-row:last-child { border-bottom: 0; }
 .opt-name { font-size: 14px; color: var(--ink); }
+/* 识别服务状态：右边一个小标签，出错时把原因挂在 title 上，旁边给「重试」 */
+.opt-state { font-size: 12px; color: var(--sky-ink); font-variant-numeric: tabular-nums; }
+.opt-state[data-tone="warn"] { color: var(--butter-ink); }
+.opt-state[data-tone="danger"] { color: var(--danger); }
+.opt-row:has(.link-btn:not([hidden])) { cursor: default; }
+.link-btn {
+  border: 0; background: none; padding: 0; margin-left: auto;
+  color: var(--pink-deep); font: inherit; font-size: 12px; cursor: pointer;
+}
+.link-btn:hover { text-decoration: underline; }
+.dialog {
+  position: relative; z-index: 1;
+  width: min(420px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow: 0 24px 64px rgba(74, 43, 58, .24);
+  overflow: hidden;
+  animation: settingsIn .16s var(--ease);
+}
+.dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px 10px; }
+.dialog-head h3 { margin: 0; font-size: 17px; line-height: 1.35; font-weight: 700; }
+.dialog-body { display: grid; gap: 14px; padding: 4px 18px 16px; }
+.dialog-foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line-soft); }
 .settings-foot { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line-soft); }
 .pop-row {
   display: grid; grid-template-columns: 56px 1fr 48px; align-items: center; gap: 12px;

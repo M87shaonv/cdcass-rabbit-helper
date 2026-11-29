@@ -169,6 +169,48 @@ function openLog(dataHome) {
 }
 
 // 拉起 OCR 并等到 /health 就绪。冷启动要先加载 onnx 模型，首次解压后还会被杀毒软件扫一遍，默认等 60 秒。
+// 运行时自检：真跑一次 import，把 Python 的报错原样留下来。
+// 打包到干净机器上最常见的失败是缺 VC++ 运行库（0xC0000135 / ImportError: DLL load failed），
+// 这时 python 进程可能连 stderr 都写不出来，所以两条路都试：先跑 import，跑不起来再报退出码。
+export function probeRuntime(home) {
+  const py = pythonAt(home);
+  if (!py) return Promise.resolve({ ok: false, out: '', err: '没有 python.exe' });
+  const code = "import sys, onnxruntime, ddddocr; ddddocr.DdddOcr(show_ad=False, beta=True); print('PYOK', sys.version.split()[0])";
+  return new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    let done = false;
+    let child;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      try { if (child && child.pid) child.kill(); } catch (e) {}
+      resolve(r);
+    };
+    try {
+      child = spawn(py, ['-c', code], {
+        cwd: home,
+        windowsHide: true,
+        env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1', NO_COLOR: '1', PYTHONNOUSERSITE: '1' }),
+      });
+    } catch (e) {
+      resolve({ ok: false, out: '', err: '启动失败：' + (e && e.message || e) });
+      return;
+    }
+    const timer = setTimeout(() => finish({ ok: false, out, err: (err + ' 自检超时').trim() }), 90000);
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(timer); finish({ ok: false, out, err: (err + ' ' + (e && e.message || e)).trim() }); });
+    child.on('exit', (code2) => {
+      clearTimeout(timer);
+      if (code2 === 0) return finish({ ok: out.includes('PYOK'), out, err });
+      const hint = code2 === 3221225781 ? '（缺少 VC++ 运行库 / DLL，0xC0000135）'
+        : code2 === 3221225595 ? '（缺少 DLL 或被杀软拦截，0xC000007B）' : '';
+      finish({ ok: false, out, err: (err || '退出码 ' + code2 + hint).trim(), status: code2 });
+    });
+  });
+}
+
 export async function startOcrServer(opts) {
   const home = opts.home;
   const port = opts.port || DEFAULT_PORT;
@@ -181,7 +223,7 @@ export async function startOcrServer(opts) {
   let child;
   try {
     // 只给 OCR 进程它需要的变量：主进程的本地 RPC token、账号密码都不该出现在它的环境里
-    const env = Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1', NO_COLOR: '1', PYTHONUNBUFFERED: '1' });
+    const env = Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1', NO_COLOR: '1', PYTHONNOUSERSITE: '1', PYTHONUNBUFFERED: '1' });
     for (const k of ['CDCAS_HUB_TOKEN', 'CDCAS_PASS', 'CDCAS_USER']) delete env[k];
     child = spawn(py, [OCR_HOST, server, String(port)], {
       cwd: home,
@@ -198,6 +240,9 @@ export async function startOcrServer(opts) {
   child.unref();
   child.stdin.on('error', () => {});
   let exited = null;
+  let spawnErr = '';
+  // spawn 失败（文件被杀软删了、没有执行权限）只会 emit 'error'，不挂监听会在主进程里抛出
+  child.on('error', (e) => { spawnErr = (e && e.message) || String(e); });
   child.on('exit', (code) => { exited = code == null ? -1 : code; children.delete(child.pid); });
   const pid = child.pid || 0;
   if (pid) children.set(pid, child);
@@ -206,7 +251,10 @@ export async function startOcrServer(opts) {
     if (fd !== 'ignore') { try { fs.closeSync(fd); } catch (e) {} }
     return Object.assign({ base, port, home, pid, logFile: file, ms: Date.now() - started }, r);
   };
+  // 留一点时间让 spawn 的 error / 立即退出暴露出来，否则会白等一次健康检查
+  await sleep(250);
   while (Date.now() - started < waitMs) {
+    if (spawnErr) return result({ ok: false, reason: 'OCR 进程无法启动：' + spawnErr });
     if (exited != null) return result({ ok: false, reason: 'OCR 进程启动后退出（退出码 ' + exited + '）' });
     const h = await ocrHealth(base, 1500);
     if (h.ok) return result({ ok: true, started: true });

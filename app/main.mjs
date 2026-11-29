@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ocrBase, ocrHealth, freePort, startOcrServer, resolveOcrHome, killPid, ocrHomeUsable } from '../engine/lib/ocr.mjs';
+import { ocrBase, ocrHealth, freePort, startOcrServer, resolveOcrHome, killPid, ocrHomeUsable, probeRuntime } from '../engine/lib/ocr.mjs';
 import { createCloak } from '../engine/lib/winwindow.mjs';
 import { stateAge } from '../engine/lib/session.mjs';
 import { SITES, previewKey, siteHost } from '../engine/sites.mjs';
@@ -401,7 +401,11 @@ function log(line) {
 function logsPath(name) { return path.join(dataHome, 'logs', name); }
 function stopFlagFor(runKey) { return logsPath('stop-' + previewKey(runKey) + '.flag'); }
 
-function siteLabel(key) { return (SITES[key] && SITES[key].name) || key; }
+function siteLabel(key) {
+  if (SITES[key]) return SITES[key].name;
+  const c = (loadConfig().customSites || {})[key];
+  return (c && c.name) || key;
+}
 function siteOrigin(key) { return (SITES[key] && SITES[key].origin) || ('https://' + key); }
 function validPlatform(key) {
   if (Object.prototype.hasOwnProperty.call(SITES, key)) return true;
@@ -422,8 +426,14 @@ function accountOf(cfg, platform, accountId) {
 }
 function platformKeys(cfg) {
   const keys = Object.keys(SITES);
+  const push = (k) => {
+    if (!k || keys.indexOf(k) >= 0) return;
+    if (!validPlatform(k)) return;
+    keys.push(k);
+  };
+  for (const k of Object.keys((cfg && cfg.customSites) || {})) push(k);
   for (const k of Object.keys((cfg && cfg.accounts) || {})) {
-    if (keys.indexOf(k) < 0 && accountsOf(cfg, k).length) keys.push(k);
+    if (accountsOf(cfg, k).length) push(k);
   }
   return keys;
 }
@@ -582,6 +592,13 @@ function applyDefaults(cfg) {
   };
   if (cfg.ocrAuto === undefined) cfg.ocrAuto = true;
   cfg.ocrAuto = cfg.ocrAuto !== false;
+  // 自定义域名：{ 域名: { name } }，和内置平台同一套读行逻辑，只是换了 origin
+  if (!cfg.customSites || typeof cfg.customSites !== 'object') cfg.customSites = {};
+  for (const k of Object.keys(cfg.customSites)) {
+    const v = cfg.customSites[k] || {};
+    const name = String(v.name || '').trim().slice(0, 24);
+    cfg.customSites[k] = { name: name || k };
+  }
   return cfg;
 }
 
@@ -704,6 +721,33 @@ function setFocus(key) {
 
 function ocrEnabled() { return loadConfig().ocrAuto !== false; }
 
+// OCR 起不来时把 Python 的真实报错留下来：干净机器上最常见的是缺 VC++ 运行库，
+// 这时进程连 stderr 都不会有，只有退出码（0xC0000135）。诊断结果写进 logs/ocr-diag.log，
+// 界面上也能直接看到第一行，不用再猜"是不是少东西"。
+async function diagnoseOcr(home) {
+  if (!home) return '';
+  try {
+    const p = await probeRuntime(home);
+    const text = [
+      'time: ' + new Date().toISOString(),
+      'home: ' + home,
+      'ok: ' + p.ok,
+      'stdout: ' + String(p.out || '').trim(),
+      'stderr: ' + String(p.err || '').trim(),
+      '',
+    ].join('\n');
+    fs.mkdirSync(path.join(dataHome, 'logs'), { recursive: true });
+    fs.appendFileSync(path.join(dataHome, 'logs', 'ocr-diag.log'), text + '\n');
+    bootLog('ocr diag ok=' + p.ok + ' err=' + String(p.err || '').replace(/\s+/g, ' ').slice(0, 180));
+    if (p.ok) return '';
+    const lines = String(p.err || p.out || '').trim().split(/\r?\n/).filter(Boolean);
+    return (lines[lines.length - 1] || '').slice(0, 180);
+  } catch (e) {
+    bootLog('ocr diag fail ' + (e && e.message));
+    return '';
+  }
+}
+
 function setOcrState(patch) {
   ocrState = Object.assign({}, ocrState, patch);
   bootLog('ocr state=' + ocrState.state + ' base=' + ocrState.base + ' reason=' + (ocrState.reason || ''));
@@ -753,9 +797,11 @@ async function startOcr(force = false) {
       const port = await freePort('127.0.0.1', 8899);
       const r = await startOcrServer({ home, port, waitMs: 90000, dataHome });
       if (!r.ok) {
-        setOcrState({ state: 'error', base: r.base, home, reason: r.reason || '启动失败', pid: 0, owned: false });
-        log('OCR：启动失败（' + (r.reason || '') + '）');
-        return r;
+        const why = await diagnoseOcr(home);
+        const reason = (r.reason || '启动失败') + (why ? '：' + why : '');
+        setOcrState({ state: 'error', base: r.base, home, reason, pid: 0, owned: false });
+        log('OCR：启动失败（' + reason + '），详细见 logs/ocr-diag.log');
+        return Object.assign({}, r, { reason });
       }
       process.env.CDCAS_OCR = r.base;
       process.env.CDCAS_OCR_HOME = home;
@@ -1370,6 +1416,7 @@ function platformEntries() {
   const cfg = loadConfig();
   return platformKeys(cfg).map((key) => ({
     key,
+    builtin: Object.prototype.hasOwnProperty.call(SITES, key),
     label: siteLabel(key),
     origin: siteOrigin(key),
     host: siteHost(siteOrigin(key)),
@@ -1419,6 +1466,36 @@ function registerIpc() {
   ipcHandle('ocr:restart', async () => {
     const r = await startOcr(true);
     return Object.assign({ ok: !!r.ok }, ocrForRenderer());
+  });
+
+  // 自定义域名：只要登录/课程页结构和读行同一套，就能加进来用同一套逻辑
+  ipcHandle('site:add', (e, p) => {
+    let host = String((p && p.host) || '').trim();
+    let name = String((p && p.name) || '').trim().slice(0, 24);
+    if (!host) return { ok: false, error: '请填写域名' };
+    if (!/^[a-z0-9.-]+$/i.test(host)) {
+      try { host = new URL(/^https?:\/\//i.test(host) ? host : 'https://' + host).hostname; } catch (err) { return { ok: false, error: '域名格式不对' }; }
+    }
+    host = host.toLowerCase();
+    if (!validPlatform(host)) return { ok: false, error: '域名格式不对' };
+    if (Object.prototype.hasOwnProperty.call(SITES, host)) return { ok: false, error: '这是内置平台，不用重复添加' };
+    const cfg = loadConfig();
+    const sites = Object.assign({}, cfg.customSites || {});
+    sites[host] = { name: name || host };
+    saveConfig({ customSites: sites });
+    log('已添加自定义域名：' + host + (name ? '（' + name + '）' : ''));
+    return { ok: true, key: host, platforms: platformEntries() };
+  });
+  ipcHandle('site:remove', (e, p) => {
+    const key = String((p && p.key) || '').trim();
+    const cfg = loadConfig();
+    if (Object.prototype.hasOwnProperty.call(SITES, key)) return { ok: false, error: '内置平台不能移除' };
+    if (accountsOf(cfg, key).length) return { ok: false, error: '这个域名下还有账号，先删除账号' };
+    const sites = Object.assign({}, cfg.customSites || {});
+    delete sites[key];
+    saveConfig({ customSites: sites });
+    log('已移除自定义域名：' + key);
+    return { ok: true, platforms: platformEntries() };
   });
 
   ipcHandle('account:save', (e, p) => {
@@ -1675,6 +1752,29 @@ function runSmoke() {
         key: p.key,
         accounts: p.accounts.map((a) => ({ user: a.username, remark: a.remark, hasPass: a.hasPassword })),
       }))));
+      // 自定义域名：加一个看卡片是否出现，再移除
+      await js(`document.getElementById('add-site').click()`);
+      await sleep(280);
+      await shot('smoke-ui-site.png');
+      console.log('[smoke] site-dialog ' + JSON.stringify(await js(`(() => {
+        const d = document.querySelector('#site-layer .dialog');
+        const b = d.getBoundingClientRect();
+        return { open: !document.getElementById('site-layer').hidden, w: Math.round(b.width), h: Math.round(b.height), focused: document.activeElement && document.activeElement.id };
+      })()`)));
+      await js(`(() => {
+        document.getElementById('site-host').value = 'cdcas.example.edu.cn';
+        document.getElementById('site-name').value = '测试域名';
+        document.getElementById('site-save').click();
+      })()`);
+      await sleep(1000);
+      console.log('[smoke] site-add ' + JSON.stringify(await js(`(() => {
+        const c = document.querySelector('.platform-card[data-key="cdcas.example.edu.cn"]');
+        return { card: !!c, name: c ? c.querySelector('.platform-title').textContent : '', removable: !!(c && c.querySelector('[data-act="remove-site"]')) };
+      })()`)));
+      await js(`(() => { const b = document.querySelector('.platform-card[data-key="cdcas.example.edu.cn"] [data-act="remove-site"]'); if (b) b.click(); })()`);
+      await sleep(1000);
+      console.log('[smoke] site-remove ' + JSON.stringify(await js(`({ card: !!document.querySelector('.platform-card[data-key="cdcas.example.edu.cn"]') })`)));
+
       await shot('smoke-ui.png');
 
       const dux = cfg.platforms.find((p) => p.key === 'duxingkej');
