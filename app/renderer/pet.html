@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'">
+<title>小兔助手</title>
+<style>
+  @font-face {
+    font-family: "Nunito";
+    src: url("fonts/nunito-var.woff2") format("woff2");
+    font-weight: 400 800;
+    font-style: normal;
+    font-display: swap;
+  }
+  :root {
+    --s: 1;
+    --surface: #fffdfa;
+    --line: #fde7ef;
+    --line-strong: #fbcfe8;
+    --ink: #4a2b3a;
+    --ink-2: #6b625c;
+    --ink-3: #786c66;
+    --accent: #f47abd;
+    --accent-deep: #a63d6b;
+    --accent-soft: rgba(249, 168, 212, .24);
+    --ok: #0e6d7a;
+    --warn: #8a5a00;
+    --danger: #a3345c;
+    --shadow: 0 12px 30px rgba(166, 61, 107, .16);
+  }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  * { box-sizing: border-box; }
+  body {
+    cursor: grab; user-select: none;
+    font-family: "Nunito", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    color: var(--ink);
+  }
+  .wrap {
+    -webkit-app-region: drag;
+    position: relative; height: 100%;
+    display: flex; flex-direction: column; justify-content: flex-end;
+    padding: calc(6px * var(--s)) calc(10px * var(--s)) calc(10px * var(--s));
+  }
+  .bubble {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: calc(22px * var(--s));
+    padding: calc(11px * var(--s)) calc(14px * var(--s)) calc(12px * var(--s));
+    box-shadow: var(--shadow);
+  }
+  .bubble::after {
+    content: ""; position: absolute; left: 50%; bottom: calc(-7px * var(--s));
+    width: calc(14px * var(--s)); height: calc(14px * var(--s));
+    background: var(--surface); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+    transform: translateX(-50%) rotate(45deg); border-radius: 0 0 calc(4px * var(--s)) 0;
+  }
+  .title-row { display: flex; align-items: center; gap: calc(6px * var(--s)); min-width: 0; }
+  .title { font-size: calc(15px * var(--s)); line-height: calc(22px * var(--s)); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge {
+    margin-left: auto; flex: none; height: calc(20px * var(--s)); padding: 0 calc(8px * var(--s)); border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent-deep);
+    font-size: calc(11px * var(--s)); line-height: calc(20px * var(--s)); font-weight: 700; font-variant-numeric: tabular-nums;
+  }
+  .sub { font-size: calc(12px * var(--s)); line-height: calc(17px * var(--s)); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rows { margin-top: calc(6px * var(--s)); display: grid; gap: calc(6px * var(--s)); }
+  .acc-row { min-width: 0; }
+  .acc-head { display: flex; align-items: baseline; gap: calc(6px * var(--s)); min-width: 0; }
+  .acc-name {
+    flex: 1; min-width: 0; font-size: calc(12px * var(--s)); line-height: calc(16px * var(--s)); font-weight: 700; color: var(--ink-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .acc-pct { flex: none; font-size: calc(11px * var(--s)); line-height: calc(16px * var(--s)); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .acc-bar { height: calc(4px * var(--s)); margin-top: calc(3px * var(--s)); border-radius: 999px; background: var(--accent-soft); overflow: hidden; }
+  .acc-bar i {
+    display: block; height: 100%; width: 0; border-radius: 999px;
+    background: linear-gradient(90deg, #f9a8d4, #f47abd); transition: width .5s ease;
+  }
+  .acc-row[data-alert="true"] .acc-bar i { background: var(--warn); }
+  .acc-row[data-alert="true"] .acc-pct { color: var(--warn); }
+  .acc-state { margin-top: calc(1px * var(--s)); font-size: calc(12px * var(--s)); line-height: calc(15px * var(--s)); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .more { font-size: calc(12px * var(--s)); line-height: calc(15px * var(--s)); color: var(--ink-3); text-align: right; }
+  .stage { position: relative; height: calc(136px * var(--s)); margin-top: calc(2px * var(--s)); display: flex; align-items: flex-end; justify-content: center; }
+  svg { width: calc(176px * var(--s)); height: calc(132px * var(--s)); overflow: visible; }
+
+  /* —— 状态动画表：sleep / idle / busy / happy / alert / sad / drag / poke —— */
+  .mascot { transform-origin: 100px 140px; }
+  body[data-mood="idle"] .mascot { animation: breathe 4.2s ease-in-out infinite; }
+  body[data-mood="sleep"] .mascot { animation: breathe 3.4s ease-in-out infinite; }
+  body[data-mood="busy"] .mascot { animation: bob 2.6s ease-in-out infinite; }
+  body[data-mood="happy"] .mascot { animation: bounce 1.15s cubic-bezier(.3, .7, .4, 1.3) infinite; }
+  body[data-mood="alert"] .mascot { animation: shake .85s ease-in-out infinite; }
+  body[data-mood="sad"] .mascot { animation: droop 3.2s ease-in-out infinite; }
+  body.dragging .mascot { animation: swing .6s ease-in-out infinite !important; }
+  @keyframes breathe { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-1.5px) scale(1.012); } }
+  @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3.5px); } }
+  @keyframes bounce { 0%, 100% { transform: translateY(0) scale(1, 1); } 35% { transform: translateY(-7px) scale(.985, 1.02); } 62% { transform: translateY(0) scale(1.02, .985); } }
+  @keyframes shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-2.6deg); } 75% { transform: rotate(2.6deg); } }
+  @keyframes droop { 0%, 100% { transform: translateY(1.5px) rotate(-.6deg); } 50% { transform: translateY(2.5px) rotate(.6deg); } }
+  @keyframes swing { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-4.5deg); } 70% { transform: rotate(4.5deg); } }
+
+  .shadow { transform-box: fill-box; transform-origin: center; }
+  body[data-mood="happy"] .shadow { animation: shadowPulse 1.15s ease-in-out infinite; }
+  body[data-mood="busy"] .shadow { animation: shadowPulse 2.6s ease-in-out infinite; }
+  @keyframes shadowPulse { 0%, 100% { transform: scaleX(1); opacity: .10; } 50% { transform: scaleX(.9); opacity: .07; } }
+
+  .ear, .pom, .scarf-tail { transform-box: fill-box; }
+  .ear { transform-origin: 50% 4%; animation: earSway 5.4s ease-in-out infinite; }
+  .ear-r { animation-delay: -2.7s; }
+  .pom { transform-origin: 50% 50%; animation: pomBob 3.8s ease-in-out infinite; }
+  .scarf-tail { transform-origin: 50% 2%; animation: scarfSway 4.6s ease-in-out infinite; }
+  body[data-mood="happy"] .ear, body[data-mood="happy"] .scarf-tail { animation-duration: 2.2s; }
+  body[data-mood="busy"] .ear, body[data-mood="busy"] .scarf-tail { animation-duration: 3.6s; }
+  @keyframes earSway { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2.2deg); } }
+  @keyframes pomBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.6px); } }
+  @keyframes scarfSway { 0%, 100% { transform: rotate(-1.6deg); } 50% { transform: rotate(1.8deg); } }
+
+  .eyes { transform-box: fill-box; transform-origin: center; animation: blink 5.4s infinite; }
+  .gaze { transform-box: fill-box; transform-origin: center; transform: translate(var(--look-x, 0px), var(--look-y, 0px)); transition: transform .16s ease-out; }
+  .eyes-happy, .eyes-sleep, .eyes-wide, .eyes-sad, .mouth-o, .mouth-frown, .mouth-sleep, .mouth-tongue,
+  .sparkles, .alert-mark, .tear, .heart, .zzz, .notes { opacity: 0; }
+  body[data-mood="sleep"] .eyes { opacity: 0; }
+  body[data-mood="sleep"] .eyes-sleep { opacity: 1; }
+  body[data-mood="sleep"] .mouth-sleep { opacity: 1; }
+  body[data-mood="sleep"] .mouth-smile { opacity: 0; }
+  body[data-mood="happy"] .eyes, body.poked .eyes { opacity: 0; }
+  body[data-mood="happy"] .eyes-happy, body.poked .eyes-happy { opacity: 1; }
+  body[data-mood="happy"] .mouth-smile, body.poked .mouth-smile { opacity: 0; }
+  body[data-mood="happy"] .mouth-o, body.poked .mouth-o { opacity: 1; }
+  body[data-mood="happy"] .mouth-tongue, body.poked .mouth-tongue { opacity: 1; }
+  body[data-mood="alert"] .eyes { opacity: 0; }
+  body[data-mood="alert"] .eyes-wide { opacity: 1; }
+  body[data-mood="alert"] .mouth-smile { opacity: 0; }
+  body[data-mood="alert"] .mouth-o { opacity: 1; }
+  body[data-mood="alert"] .alert-mark { opacity: 1; animation: alertPop .9s ease-in-out infinite; }
+  body[data-mood="sad"] .eyes { opacity: 0; }
+  body[data-mood="sad"] .eyes-sad { opacity: 1; }
+  body[data-mood="sad"] .mouth-smile { opacity: 0; }
+  body[data-mood="sad"] .mouth-frown { opacity: 1; }
+  body[data-mood="sad"] .tear { opacity: 1; animation: tear 3.2s ease-in-out infinite; }
+  body[data-mood="happy"] .sparkles { opacity: 1; }
+  body[data-mood="busy"] .notes { opacity: 1; }
+  body[data-mood="sleep"] .zzz { opacity: 1; }
+  body.poked .heart { opacity: 1; animation: heartUp 1.1s ease-out forwards; }
+  body.poked .sparkles { opacity: 1; }
+  body[data-mood="idle"] .mouth-sleep, body[data-mood="busy"] .mouth-sleep { opacity: 0; }
+
+  @keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95%, 97% { transform: scaleY(.12); } }
+  @keyframes sparkle { 0%, 100% { transform: scale(.85); opacity: .35; } 50% { transform: scale(1.12); opacity: 1; } }
+  .sparkles g { transform-box: fill-box; transform-origin: center; animation: sparkle 1.5s ease-in-out infinite; }
+  .sparkles g:nth-child(2) { animation-delay: .35s; }
+  .sparkles g:nth-child(3) { animation-delay: .7s; }
+  @keyframes floatZ { 0%, 100% { transform: translateY(0); opacity: .4; } 50% { transform: translateY(-6px); opacity: 1; } }
+  .zzz text { animation: floatZ 3s ease-in-out infinite; }
+  .zzz text:nth-child(2) { animation-delay: .6s; }
+  @keyframes noteFloat { 0% { transform: translate(0, 0); opacity: 0; } 25% { opacity: .9; } 100% { transform: translate(5px, -14px); opacity: 0; } }
+  .notes text { animation: noteFloat 2.6s ease-out infinite; }
+  .notes text:nth-child(2) { animation-delay: 1.2s; }
+  @keyframes alertPop { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-3px) scale(1.12); } }
+  .alert-mark { transform-box: fill-box; transform-origin: center; }
+  @keyframes tear { 0%, 40% { transform: translateY(0); opacity: 0; } 60% { opacity: 1; } 100% { transform: translateY(10px); opacity: 0; } }
+  .tear { transform-box: fill-box; transform-origin: center; }
+  @keyframes heartUp { 0% { transform: translateY(0) scale(.7); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(-16px) scale(1.05); opacity: 0; } }
+  .heart { transform-box: fill-box; transform-origin: center; }
+
+  .poke {
+    -webkit-app-region: no-drag;
+    position: absolute; left: 50%; bottom: calc(2px * var(--s));
+    width: calc(160px * var(--s)); height: calc(108px * var(--s)); transform: translateX(-50%);
+    background: transparent; border: 0; border-radius: 50%;
+    cursor: pointer; z-index: 5;
+  }
+  .poke:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    .mascot, .ear, .pom, .scarf-tail, .eyes, .shadow, .sparkles g, .zzz text, .notes text,
+    .alert-mark, .tear, .heart, .acc-bar i { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body data-mood="sleep">
+<div class="wrap">
+  <div class="bubble">
+    <div class="title-row">
+      <span class="title" id="title">待机中</span>
+      <span class="badge" id="badge" hidden>0</span>
+    </div>
+    <div class="sub" id="sub">没有账号在运行</div>
+    <div class="rows" id="rows"></div>
+  </div>
+  <div class="stage">
+    <button class="poke" id="poke" type="button" aria-label="摸摸它"></button>
+    <svg viewBox="0 0 200 150" aria-hidden="true">
+      <defs>
+        <pattern id="gingham" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect width="8" height="8" fill="#F3B3C8"/>
+          <rect width="4" height="8" fill="#FFFDF9" opacity=".6"/>
+          <rect width="8" height="4" fill="#FFFDF9" opacity=".6"/>
+        </pattern>
+      </defs>
+      <ellipse class="shadow" cx="100" cy="141" rx="43" ry="5.5" fill="rgba(43, 38, 34, .14)"/>
+      <g class="mascot" id="mascot">
+        <g class="ear"><path d="M64 60 C52 72 45 94 47 114 C48 123 55 128 62 122 C67 104 68 82 67 64 Z" fill="#F7C2D3"/><path d="M62 68 C53 82 48 102 50 114 C51 121 55 123 59 118 C62 104 63 86 63 70 Z" fill="#EC9DB8"/></g>
+        <g class="ear ear-r"><path d="M136 60 C148 72 155 94 153 114 C152 123 145 128 138 122 C133 104 132 82 133 64 Z" fill="#F7C2D3"/><path d="M138 68 C147 82 152 102 150 114 C149 121 145 123 141 118 C138 104 137 86 137 70 Z" fill="#EC9DB8"/></g>
+        <path d="M96 42 C106 30 124 20 139 16 C142 24 141 34 137 42 Z" fill="#EE9BB8"/>
+        <g class="pom"><circle cx="145" cy="13.5" r="6.5" fill="#FFF6F2"/></g>
+        <ellipse cx="100" cy="118" rx="33" ry="22" fill="#F9D6E0"/>
+        <ellipse cx="100" cy="130" rx="17" ry="8" fill="#FCE4EA" opacity=".65"/>
+        <path d="M73 115 C68 120 66 126 68 131" stroke="#FFF0F3" stroke-width="8" stroke-linecap="round" fill="none"/>
+        <path d="M127 115 C132 120 134 126 132 131" stroke="#FFF0F3" stroke-width="8" stroke-linecap="round" fill="none"/>
+        <ellipse cx="91" cy="139" rx="6" ry="3.6" fill="#FFF0F3"/>
+        <ellipse cx="109" cy="139" rx="6" ry="3.6" fill="#FFF0F3"/>
+        <circle cx="100" cy="126" r="2.6" fill="#D96A86"/>
+        <circle cx="100" cy="131.5" r="2.6" fill="#E8B44A"/>
+        <circle cx="100" cy="137" r="2.6" fill="#C96A8E"/>
+        <path d="M100 38 C127 38 142 55 142 84 C142 103 137 115 130 119 L70 119 C63 115 58 103 58 84 C58 55 73 38 100 38 Z" fill="#FFEFF2"/>
+        <ellipse cx="100" cy="82" rx="35" ry="29" fill="#FFE3D9"/>
+        <ellipse cx="100" cy="82" rx="36" ry="30" fill="none" stroke="#FFFDF9" stroke-width="6" stroke-linecap="round" stroke-dasharray="0.1 7"/>
+        <circle cx="96" cy="44" r="1.3" fill="#3A2E2A"/>
+        <circle cx="104" cy="44" r="1.3" fill="#3A2E2A"/>
+        <path d="M98.4 46.2 L101.6 46.2 L100 48.5 Z" fill="#E589A4"/>
+        <path d="M66 107 Q100 116 134 107 L134 115 Q100 124 66 115 Z" fill="url(#gingham)"/>
+        <g class="scarf-tail">
+          <path d="M119 110 L132 114 L128 131 C126.5 135 121 135 120 131 Z" fill="url(#gingham)"/>
+          <g stroke="#F09FB3" stroke-width="1.2" stroke-linecap="round">
+            <path d="M121.5 133 L121.5 136"/>
+            <path d="M125 134 L125 137"/>
+            <path d="M128.5 133 L128.5 136"/>
+          </g>
+        </g>
+
+        <g class="eyes">
+          <g class="gaze">
+            <ellipse cx="84" cy="86" rx="4.8" ry="5.2" fill="#3A2E2A"/>
+            <ellipse cx="116" cy="86" rx="4.8" ry="5.2" fill="#3A2E2A"/>
+            <ellipse cx="82.2" cy="83.8" rx="1.9" ry="2.1" fill="#FFFDF9"/>
+            <ellipse cx="114.2" cy="83.8" rx="1.9" ry="2.1" fill="#FFFDF9"/>
+            <circle cx="85.6" cy="88.2" r="0.9" fill="#FFFDF9" opacity=".85"/>
+            <circle cx="117.6" cy="88.2" r="0.9" fill="#FFFDF9" opacity=".85"/>
+          </g>
+        </g>
+        <g class="eyes-happy" fill="none" stroke="#3A2E2A" stroke-width="2.6" stroke-linecap="round">
+          <path d="M77.5 88 Q84 81 90.5 88"/>
+          <path d="M109.5 88 Q116 81 122.5 88"/>
+        </g>
+        <g class="eyes-sleep" fill="none" stroke="#3A2E2A" stroke-width="2.3" stroke-linecap="round">
+          <path d="M78.5 86.5 Q84 91.5 89.5 86.5"/>
+          <path d="M110.5 86.5 Q116 91.5 121.5 86.5"/>
+        </g>
+        <g class="eyes-wide">
+          <ellipse cx="84" cy="86.5" rx="6" ry="6.4" fill="#FFFDF9" stroke="#3A2E2A" stroke-width="1.6"/>
+          <ellipse cx="116" cy="86.5" rx="6" ry="6.4" fill="#FFFDF9" stroke="#3A2E2A" stroke-width="1.6"/>
+          <circle cx="84" cy="87" r="2.8" fill="#3A2E2A"/>
+          <circle cx="116" cy="87" r="2.8" fill="#3A2E2A"/>
+          <circle cx="85" cy="85.8" r="0.9" fill="#FFFDF9"/>
+          <circle cx="117" cy="85.8" r="0.9" fill="#FFFDF9"/>
+        </g>
+        <g class="eyes-sad" fill="none" stroke="#3A2E2A" stroke-width="2.3" stroke-linecap="round">
+          <path d="M78 88.5 Q84 83.8 90 88.5"/>
+          <path d="M110 88.5 Q116 83.8 122 88.5"/>
+        </g>
+        <ellipse cx="74" cy="95" rx="5.5" ry="3.6" fill="#F09FB3" opacity=".6"/>
+        <ellipse cx="126" cy="95" rx="5.5" ry="3.6" fill="#F09FB3" opacity=".6"/>
+        <path d="M97.8 91.2 Q100 90 102.2 91.2 Q101 93.6 100 94.4 Q99 93.6 97.8 91.2 Z" fill="#E589A4"/>
+        <path d="M100 94.4 L100 96.6" stroke="#3A2E2A" stroke-width="1.6" stroke-linecap="round"/>
+        <path class="mouth-smile" d="M96.6 97.2 Q100 100.6 103.4 97.2" stroke="#3A2E2A" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+        <ellipse class="mouth-o" cx="100" cy="99" rx="3" ry="3.8" fill="#3A2E2A"/>
+        <ellipse class="mouth-tongue" cx="100" cy="101.6" rx="1.9" ry="1.3" fill="#EE8FA7"/>
+        <path class="mouth-frown" d="M96.5 99 Q100 95.6 103.5 99" stroke="#3A2E2A" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+        <path class="mouth-sleep" d="M97.5 98 Q100 100 102.5 98" stroke="#3A2E2A" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+        <g class="sparkles" fill="#E8B44A">
+          <g><path d="M157 55 l1.7 4.3 4.3 1.7 -4.3 1.7 -1.7 4.3 -1.7 -4.3 -4.3 -1.7 4.3 -1.7 Z"/></g>
+          <g><path d="M33 78 l1.3 3.3 3.3 1.3 -3.3 1.3 -1.3 3.3 -1.3 -3.3 -3.3 -1.3 3.3 -1.3 Z"/></g>
+          <g><circle cx="166" cy="84" r="2.2"/></g>
+        </g>
+        <g class="alert-mark">
+          <rect x="165" y="35" width="17" height="17" rx="8.5" fill="#C9862B"/>
+          <text x="173.5" y="48" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFDF9" font-family="Segoe UI, sans-serif">!</text>
+        </g>
+        <g class="tear">
+          <path d="M84 97.5 C84 102.5 81 105.5 78 105.5 C75 105.5 73 102.5 73 99.5 C73 96.5 78 91.5 78 91.5 C78 91.5 84 94.5 84 97.5 Z" fill="#8FB7D9" opacity=".85"/>
+        </g>
+        <g class="heart" fill="#D96A86">
+          <path d="M158 84 c0 -3 4.5 -5.5 7 -2.5 c2.5 -3 7 -0.5 7 2.5 c0 4 -7 8 -7 8 s-7 -4 -7 -8 Z"/>
+        </g>
+        <g class="zzz" fill="#6E6455" font-weight="600" font-family="Segoe UI, sans-serif">
+          <text x="158" y="62" font-size="15">z</text>
+          <text x="173" y="44" font-size="11">z</text>
+        </g>
+        <g class="notes" fill="#A3425C" font-size="13" font-family="Segoe UI, sans-serif">
+          <text x="34" y="52">&#9834;</text>
+          <text x="162" y="70">&#9835;</text>
+        </g>
+      </g>
+    </svg>
+  </div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const qsSize = Number(new URLSearchParams(location.search).get('s'));
+  if (Number.isFinite(qsSize) && qsSize > 0) document.documentElement.style.setProperty('--s', String(qsSize));
+  const rowsBox = $('rows');
+  const titleEl = $('title');
+  const subEl = $('sub');
+  const badgeEl = $('badge');
+  let cur = null;
+  let lastActiveAt = Date.now();
+  let pokeUntil = 0;
+  let idleSince = Date.now();
+
+  function fmt(t) {
+    if (!isFinite(t) || t < 0) return '--:--';
+    t = Math.floor(t);
+    return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+  }
+  function remain(n) {
+    if (!n || !n.duration) return '';
+    const left = Math.max(0, n.duration - n.currentTime);
+    return left >= 60 ? '剩 ' + Math.ceil(left / 60) + ' 分钟' : '剩 ' + Math.max(1, Math.ceil(left)) + ' 秒';
+  }
+  function shortPlatform(label) {
+    return String(label || '').split(/\s+/)[0] || '平台';
+  }
+
+  function itemView(it) {
+    const n = it.node;
+    const course = it.course;
+    let pct = 0;
+    let stateText = '';
+    if (n && n.duration) pct = Math.min(100, (n.currentTime / n.duration) * 100);
+    else if (course && course.progress != null) pct = Math.min(100, Number(course.progress) || 0);
+    if (it.state === 'captcha') stateText = '等待验证码';
+    else if (it.phase === 'login') stateText = '正在登录';
+    else if (it.phase === 'preparing') stateText = '准备中';
+    else if (it.phase === 'starting') stateText = '启动中';
+    else if (it.phase === 'stopping') stateText = '停止中';
+    else if (it.phase === 'need-login') { stateText = '登录失效'; pct = 0; }
+    else if (it.phase === 'error') { stateText = '运行异常'; pct = 0; }
+    else if (it.state === 'course-start' && course) stateText = '进入课程';
+    else if (n) stateText = '第 ' + n.index + '/' + (n.total || '?') + ' 节' + (remain(n) ? ' · ' + remain(n) : '');
+    else stateText = '播放中';
+    return {
+      name: shortPlatform(it.platformLabel) + (it.account ? ' · ' + it.account : ''),
+      pct: Math.round(pct),
+      state: stateText,
+      alert: it.phase === 'error' || it.phase === 'need-login' || it.state === 'captcha',
+    };
+  }
+
+  function renderRows(items) {
+    rowsBox.textContent = '';
+    const show = items.slice(0, 3);
+    for (const it of show) {
+      const v = itemView(it);
+      const row = document.createElement('div');
+      row.className = 'acc-row';
+      row.dataset.alert = v.alert ? 'true' : 'false';
+      const head = document.createElement('div');
+      head.className = 'acc-head';
+      const name = document.createElement('span');
+      name.className = 'acc-name';
+      name.textContent = v.name;
+      const pct = document.createElement('span');
+      pct.className = 'acc-pct';
+      pct.textContent = v.pct + '%';
+      head.appendChild(name);
+      head.appendChild(pct);
+      const bar = document.createElement('div');
+      bar.className = 'acc-bar';
+      const fill = document.createElement('i');
+      fill.style.width = v.pct + '%';
+      bar.appendChild(fill);
+      const state = document.createElement('div');
+      state.className = 'acc-state';
+      state.textContent = v.state;
+      row.appendChild(head);
+      row.appendChild(bar);
+      row.appendChild(state);
+      rowsBox.appendChild(row);
+    }
+    if (items.length > show.length) {
+      const more = document.createElement('div');
+      more.className = 'more';
+      more.textContent = '还有 ' + (items.length - show.length) + ' 个账号';
+      rowsBox.appendChild(more);
+    }
+  }
+
+  function render() {
+    const s = cur || {};
+    const items = Array.isArray(s.items) ? s.items : [];
+    const active = s.state === 'active' && items.length > 0;
+    if (active) lastActiveAt = Date.now();
+    let mood = s.mood || 'sleep';
+    if (!active && s.state !== 'done' && Date.now() - lastActiveAt > 60000) mood = 'sleep';
+
+    if (s.state === 'done') {
+      titleEl.textContent = s.title || '看完啦';
+      subEl.textContent = (s.doneLabel ? s.doneLabel + ' · ' : '') + '课程全部完成';
+      badgeEl.hidden = true;
+      renderRows([]);
+    } else if (active) {
+      const alert = items.some((x) => x.phase === 'error' || x.phase === 'need-login' || x.state === 'captcha');
+      titleEl.textContent = alert ? '需要看一下' : '刷课中';
+      subEl.textContent = items.length === 1
+        ? (items[0].platformLabel || '') + (items[0].account ? ' · ' + items[0].account : '')
+        : '多个账号正在学习';
+      badgeEl.hidden = false;
+      badgeEl.textContent = String(s.count || items.length);
+      renderRows(items);
+    } else {
+      titleEl.textContent = mood === 'sleep' ? '打个盹儿' : '待机中';
+      subEl.textContent = '没有账号在运行';
+      badgeEl.hidden = true;
+      renderRows([]);
+    }
+    document.body.dataset.mood = pokeUntil ? 'happy' : mood;
+  }
+
+  let pokeTimer = null;
+  $('poke').addEventListener('click', () => {
+    if (pokeTimer) return;
+    pokeUntil = Date.now() + 1100;
+    document.body.classList.add('poked');
+    document.body.dataset.mood = 'happy';
+    const lines = [['在呢～', '摸摸头，继续刷课'], ['别戳啦', '我还有进度要盯'], ['被你摸到了', '今天也要看完哦']];
+    const pick = lines[Math.floor(Math.random() * lines.length)];
+    const oldTitle = titleEl.textContent;
+    const oldSub = subEl.textContent;
+    titleEl.textContent = pick[0];
+    subEl.textContent = pick[1];
+    pokeTimer = setTimeout(() => {
+      document.body.classList.remove('poked');
+      pokeUntil = 0;
+      pokeTimer = null;
+      titleEl.textContent = oldTitle;
+      subEl.textContent = oldSub;
+      render();
+    }, 1200);
+  });
+
+  let dragging = false;
+  window.cdas.onPetDragging((d) => {
+    if (d && d.active && !dragging) { dragging = true; document.body.classList.add('dragging'); }
+    else if ((!d || !d.active) && dragging) { dragging = false; document.body.classList.remove('dragging'); }
+  });
+
+  window.cdas.onPetStatus((s) => { cur = s; if (!pokeUntil) render(); });
+  window.cdas.onPetStyle((s) => {
+    const v = Number(s && s.size);
+    if (Number.isFinite(v) && v > 0) document.documentElement.style.setProperty('--s', String(v));
+  });
+  window.cdas.petState().then((r) => {
+    cur = (r && r.status) || null;
+    render();
+  });
+
+  // 眼神跟随鼠标：只影响瞳孔，不打断其它状态动画
+  document.addEventListener('mousemove', (e) => {
+    const svg = document.querySelector('svg');
+    if (!svg) return;
+    const b = svg.getBoundingClientRect();
+    const dx = (e.clientX - (b.left + b.width / 2)) / b.width;
+    const dy = (e.clientY - (b.top + b.height / 2)) / b.height;
+    const mx = Math.max(-1, Math.min(1, dx * 3));
+    const my = Math.max(-1, Math.min(1, dy * 3));
+    document.documentElement.style.setProperty('--look-x', (mx * 1.8).toFixed(2) + 'px');
+    document.documentElement.style.setProperty('--look-y', (my * 1.4).toFixed(2) + 'px');
+  });
+  document.addEventListener('mouseleave', () => {
+    document.documentElement.style.setProperty('--look-x', '0px');
+    document.documentElement.style.setProperty('--look-y', '0px');
+  });
+
+  // 没有状态更新时，1 分钟后进入睡眠
+  setInterval(() => {
+    if (pokeUntil) return;
+    if (!cur || cur.state !== 'active') {
+      const shouldSleep = Date.now() - lastActiveAt > 60000;
+      if (shouldSleep && document.body.dataset.mood === 'idle') {
+        document.body.dataset.mood = 'sleep';
+        titleEl.textContent = '打个盹儿';
+      }
+      render();
+    }
+  }, 5000);
+</script>
+</body>
+</html>

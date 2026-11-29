@@ -1,0 +1,1963 @@
+// Electron 主进程：多平台/多账号配置（safeStorage 加密）、OCR 预启动、按平台顺序编排登录/连播引擎
+import { app, BrowserWindow, ipcMain, safeStorage, screen, dialog } from 'electron';
+import { spawn, execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ocrBase, ocrHealth, freePort, startOcrServer, resolveOcrHome, killPid, ocrHomeUsable } from '../engine/lib/ocr.mjs';
+import { createCloak } from '../engine/lib/winwindow.mjs';
+import { stateAge } from '../engine/lib/session.mjs';
+import { SITES, previewKey, siteHost } from '../engine/sites.mjs';
+import { APP_NAME, DATA_DIR_NAME, LEGACY_DATA_DIRS, resolveDataHome, legacyAppDataDirs } from './datahome.mjs';
+import { keyCandidates, probeDecrypt, runVaultProbe, readKeyOf } from './vault.mjs';
+
+// 打包后没有控制台：启动早期关键节点落到临时文件，排查“双击没反应”
+function bootLog(msg) {
+  try { fs.appendFileSync(path.join(os.tmpdir(), 'xiaotu-boot.log'), new Date().toISOString() + ' ' + msg + '\n'); } catch (e) {}
+}
+// 兜底：主进程任何漏网的异常都只记日志、不退出。桌面端"窗口突然消失"大多来自这类问题
+// （例如子进程退出后管道 EPIPE、平台页面偶发时序错误），对使用者来说等于软件崩了。
+process.on('uncaughtException', (e) => { bootLog('uncaught ' + ((e && e.stack) || e)); });
+process.on('unhandledRejection', (e) => { bootLog('unhandled ' + ((e && e.stack) || e)); });
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..');
+const engineDir = path.join(root, 'engine');
+const INDEX_FILE = path.join(here, 'renderer', 'index.html');
+const PET_FILE = path.join(here, 'renderer', 'pet.html');
+const INDEX_URL = pathToFileURL(INDEX_FILE).href;
+const PET_URL = pathToFileURL(PET_FILE).href;
+const SMOKE = process.argv.includes('--smoke') && (!app.isPackaged || process.env.CDCAS_ALLOW_SMOKE === '1');
+// 账号密码保险箱探针子进程：只解密、回传、退出，不进正常启动流程
+const PROBE = !!process.env.CDCAS_VAULT_PROBE;
+bootLog('module root=' + root + ' packaged=' + app.isPackaged + ' smoke=' + SMOKE + ' probe=' + PROBE);
+
+try { app.name = APP_NAME; } catch (e) { bootLog('setName fail ' + (e && e.message)); }
+try { app.setAppUserModelId('com.xiaotu.helper'); } catch (e) { bootLog('setAppUserModelId fail ' + (e && e.message)); }
+
+// ---- GPU 兼容与自愈 ----
+// 目标：绝大多数电脑照常用硬件加速，不做无谓限制；只有 GPU 进程真的反复挂掉时才逐级降级。
+// 失败现象：双击后窗口一闪就退，boot 日志里是 FATAL "GPU process isn't usable. Goodbye."。
+// 起因是 GPU 进程创建 GPUPersistentCache\DawnGraphiteCache 被拒绝访问（0x20），连续 5 次失败后
+// Chromium 直接放弃启动。安全软件、AppContainer 策略、显卡驱动更新后都可能触发，
+// 与业务代码无关（同机一个空白 Electron Hello World 也会崩）。
+// 降级阶梯（只在崩溃计数达标后自动生效，记录写在数据目录，24 小时内保持，不会反复试错）：
+//   0 默认：硬件加速全开，只关掉 GPU 进程自身的沙箱（渲染进程/网络进程的沙箱不受影响）
+//   1 GPU 并入浏览器进程（--in-process-gpu），绕开 GPU 子进程创建
+//   2 最后手段：关掉 Chromium 沙箱（Electron 只渲染本地页面，不加载外部网页）
+// 手动覆盖：CDCAS_GPU_LEVEL=0|1|2 强制级别；CDCAS_GPU_SANDBOX=1 保持严格沙箱（原生行为）
+const gpuGuardFile = () => path.join(dataHome, '.gpu-guard.json');
+function readGpuGuard() {
+  try { return JSON.parse(fs.readFileSync(gpuGuardFile(), 'utf8')) || {}; } catch (e) { return {}; }
+}
+function writeGpuGuard(o) {
+  try { fs.writeFileSync(gpuGuardFile(), JSON.stringify(o)); } catch (e) {}
+}
+let gpuLevel = 0;
+const GPU_LEVEL_NAMES = ['默认', '进程内GPU', '无沙箱'];
+function applyGpuLevel() {
+  const forced = process.env.CDCAS_GPU_LEVEL;
+  const g = readGpuGuard();
+  if (forced != null && forced !== '') gpuLevel = Math.max(0, Math.min(Number(forced) || 0, 2));
+  else if (g.levelUntil && Date.now() < g.levelUntil && g.level > 0) gpuLevel = Math.min(Number(g.level) || 0, 2);
+  if (process.env.CDCAS_DISABLE_GPU === '1') gpuLevel = Math.max(gpuLevel, 1);
+  const keepSandbox = process.env.CDCAS_GPU_SANDBOX === '1';
+  if (gpuLevel === 0 && keepSandbox) {
+    bootLog('gpu level=0 严格沙箱（未做任何兼容处理）');
+    return;
+  }
+  try {
+    app.commandLine.appendSwitch('disable-gpu-sandbox');
+  } catch (e) { bootLog('appendSwitch fail ' + (e && e.message)); }
+  if (gpuLevel >= 1) {
+    try {
+      app.commandLine.appendSwitch('in-process-gpu');
+      app.commandLine.appendSwitch('disable-gpu-compositing');
+    } catch (e) {}
+  }
+  if (gpuLevel >= 2) {
+    try {
+      app.commandLine.appendSwitch('no-sandbox');
+      app.commandLine.appendSwitch('disable-setuid-sandbox');
+    } catch (e) {}
+  }
+  bootLog('gpu level=' + gpuLevel + '(' + GPU_LEVEL_NAMES[gpuLevel] + ') stored=' + (g.level || 0) + ' until=' + (g.levelUntil || 0));
+}
+// GPU 进程反复挂掉 → 记录并降级重启（最多降两级，之后不再动，避免重启循环）
+let gpuGone = 0;
+let escalating = false;
+// 统一升级入口：GPU 子进程崩、渲染进程崩、窗口迟迟画不出来，都走这里
+function escalateGpu(reason) {
+  if (escalating || quitting || closing) return false;
+  const next = Math.min(gpuLevel + 1, 2);
+  if (next <= gpuLevel) { bootLog('gpu 已到最后一级，保持 ' + gpuLevel + '（' + reason + '）'); return false; }
+  escalating = true;
+  writeGpuGuard({ level: next, levelUntil: Date.now() + 24 * 3600 * 1000, at: new Date().toISOString(), reason });
+  bootLog('escalate gpu ' + gpuLevel + '->' + next + '(' + GPU_LEVEL_NAMES[next] + ') reason=' + reason);
+  try {
+    const args = process.argv.slice(1).filter((a) => a !== '--gpu-retry');
+    args.push('--gpu-retry');
+    app.relaunch({ args });
+  } catch (err) {}
+  setTimeout(() => app.exit(0), 150);
+  return true;
+}
+app.on('child-process-gone', (e, d) => {
+  try {
+    if (!d || d.type !== 'GPU' || d.reason === 'clean-exit') return;
+    gpuGone += 1;
+    bootLog('gpu gone ' + JSON.stringify(d) + ' count=' + gpuGone + ' level=' + gpuLevel);
+    if (gpuGone >= 2) escalateGpu('gpu-gone');
+  } catch (err) {}
+});
+app.on('render-process-gone', (e, wc, d) => {
+  try {
+    bootLog('renderer gone ' + JSON.stringify(d));
+    if (!d || d.reason === 'clean-exit') return;
+    if (win && !win.isDestroyed() && wc === win.webContents) escalateGpu('renderer-gone');
+  } catch (err) {}
+});
+let dataHome = path.join(root, '.userdata', 'dev');
+if (PROBE) {
+  runVaultProbe();
+} else if (app.isPackaged) {
+  // 打包版数据目录：放在 exe 同级（便携版取 PORTABLE_EXECUTABLE_DIR）的「小兔助手数据」；
+  // 旧目录「课程助手数据」原地改名，Local State（safeStorage 主密钥）跟着走，账号密码才解得开。
+  // exe 所在目录不可写（如 Program Files）时回退 %APPDATA%/小兔助手。
+  const exeDir = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(app.getPath('exe'));
+  const res = resolveDataHome({
+    exeDir,
+    appData: app.getPath('appData'),
+    envHome: process.env.CDCAS_DATA_HOME || '',
+    log,
+  });
+  dataHome = res.dir || app.getPath('userData');
+  for (const m of res.carried) bootLog('carried ' + m);
+  try { app.setPath('userData', dataHome); } catch (e) { bootLog('setPath userData fail ' + (e && e.message)); }
+  bootLog('packaged data home=' + dataHome + ' portable=' + res.portable);
+} else if (SMOKE) {
+  // 冒烟测试用独立 userData，避免与正在运行的正式实例抢单实例锁
+  dataHome = process.env.CDCAS_SMOKE_HOME ? path.resolve(process.env.CDCAS_SMOKE_HOME) : path.join(root, '.userdata', 'smoke');
+  fs.mkdirSync(dataHome, { recursive: true });
+  app.setPath('userData', dataHome);
+} else if (process.env.CDCAS_DATA_HOME) {
+  dataHome = path.resolve(process.env.CDCAS_DATA_HOME);
+  fs.mkdirSync(dataHome, { recursive: true });
+  app.setPath('userData', dataHome);
+} else {
+  // 开发态：数据与密钥都落在仓库内 .userdata/dev（已被 .gitignore 排除）
+  dataHome = path.join(root, '.userdata', 'dev');
+  fs.mkdirSync(dataHome, { recursive: true });
+  app.setPath('userData', dataHome);
+}
+try { app.setPath('sessionData', app.getPath('userData')); } catch (e) {}
+process.env.CDCAS_DATA_HOME = dataHome;
+// 数据目录确定后才能读/写降级记录（必须早于 app.whenReady）
+applyGpuLevel();
+
+const ACTIVE_PHASES = ['preparing', 'login', 'starting', 'running', 'stopping'];
+const PET_BASE = { w: 324, h: 356 };
+// 关于/赞赏内容与程序绑定：删除或改写这三行文字、两张赞赏码，程序会拒绝启动。
+// 说明：这是客户端完整性校验，能挡住误删和普通篡改；源码可见的项目无法做到绝对不可绕过。
+const ABOUT_LINES = [
+  '如果这个项目帮到了你，欢迎请我喝一杯奶茶。打赏完全自愿，不影响任何功能。',
+  '该软件完全免费，若付费使用，立即退款投诉。',
+  '如有反馈或其他项目需求，欢迎咨询邮箱：2703966790@qq.com',
+];
+const ABOUT_TEXT = ABOUT_LINES.join('\n');
+const ABOUT_IMAGES = [
+  { file: 'wechat-tip-qr.png', sha256: 'fdc8841bed698a191fc9d2818ac5a813e394c3391607b9c787e19a17763a5810' },
+  { file: 'alipay-tip.jpg', sha256: '8c8e40a9c47f213e89502478b3a359f1e408db2cc726478868bd46fa1724a25a' },
+];
+let integrityFailed = false;
+let aboutVerified = false;
+
+let win = null;
+let firstPaintOk = false;   // 主窗口是否已成功加载出界面（用于判断"窗口空白/没反应"）
+let petWin = null;
+let quitting = false;
+let closing = false;
+let startedAt = 0;
+let bundledOcr = '';      // 随包 OCR 解压后的目录
+// OCR 生命周期由主进程统一管理：state = off | starting | ready | error
+// owned 表示这个服务是本进程拉起的（退出时才关它；复用外部服务时不碰）
+let ocrState = { state: 'off', base: '', home: '', reason: '', pid: 0, owned: false };
+let ocrPromise = null;
+const lockedKeys = new Set();    // 密码解不开的账号 runKey（数据目录变更导致密钥不匹配）
+
+const runs = new Map();          // runKey -> { platform, accountId, label, engine, loginProc, phase, ... }
+const statusCache = new Map();   // runKey -> { raw, obj }
+const lastFrameAt = new Map();   // runKey -> ms
+const lastFilePreview = new Map();
+const windowShown = new Set();
+const pendingQueue = [];         // 等待并发名额的账号 [{ platform, accountId }]
+let focusKey = '';               // 当前预览的 runKey；只有它的画面帧会转发
+let lastFocusKey = '';           // 主窗口最小化前的焦点，恢复时还原
+let lastDone = { at: 0, label: '' };
+
+// 会话快照信任期：这段时间内再次启动账号，直接进入连播引擎（引擎自己校验登录态），
+// 不再额外拉起一个 login 进程做"预检"——每次启动两个 Chrome 既慢，也更容易被平台判成异常登录。
+// 快照由登录进程和连播引擎共同续写（引擎启动时、运行中每 5 分钟、退出前各落一次）。
+const SESSION_TTL = 7 * 24 * 60 * 60 * 1000;
+// OCR 鉴权：每次启动随机生成，只通过环境变量下发给我们自己拉起的子进程
+const OCR_TOKEN = crypto.randomBytes(16).toString('hex');
+// 主进程与引擎子进程之间的本地 RPC（会话加密、OCR token 等）；只监听 127.0.0.1 + 随机 token
+let hub = { url: '', token: '' };
+// 全应用唯一的隐身守护进程：所有账号共用一份 PowerShell，不再每个引擎各拉一份
+let cloak = null;
+const cloakOf = () => {
+  if (process.platform !== 'win32') return null;
+  if (!cloak) cloak = createCloak({ log });
+  return cloak;
+};
+const profileDirOf = (runKey) => path.join(dataHome, '.profiles', runKey);
+function cloakTarget(runKey, patch) {
+  const c = cloakOf();
+  if (!c) return Promise.resolve(null);
+  return c.target(runKey, patch).catch(() => null);
+}
+function cloakHide(runKey) {
+  const c = cloakOf();
+  if (!c) return Promise.resolve(null);
+  return c.hide(runKey).catch(() => null);
+}
+
+function startHub() {
+  return new Promise((resolve) => {
+    const token = crypto.randomBytes(24).toString('hex');
+    const want = Buffer.from(token);
+    const same = (got) => {
+      try {
+        const b = Buffer.from(String(got || ''));
+        return b.length === want.length && crypto.timingSafeEqual(b, want);
+      } catch (e) { return false; }
+    };
+    const srv = http.createServer((req, res) => {
+      const deny = (code) => { try { res.writeHead(code, { 'content-type': 'application/json' }).end('{"ok":false}'); } catch (e) {} };
+      if (req.method !== 'POST' || req.url !== '/rpc') return deny(404);
+      if (!same(req.headers['x-xt-token'])) return deny(403);
+      let body = '';
+      let size = 0;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > 4 * 1024 * 1024) { req.destroy(); return; }
+        body += c;
+      });
+      req.on('end', () => {
+        let out = { ok: false, reason: 'bad-request' };
+        try {
+          const p = JSON.parse(body || '{}');
+          const text = String(p.data == null ? '' : p.data);
+          if (p.op === 'encrypt') {
+            if (!safeStorage.isEncryptionAvailable()) out = { ok: false, reason: 'no-safe-storage' };
+            else out = { ok: true, data: safeStorage.encryptString(text).toString('base64') };
+          } else if (p.op === 'decrypt') {
+            try { out = { ok: true, data: safeStorage.decryptString(Buffer.from(text, 'base64')) }; }
+            catch (e) { out = { ok: false, reason: 'decrypt-failed' }; }
+          }
+        } catch (e) { out = { ok: false, reason: String(e && e.message || e) }; }
+        try { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out)); } catch (e) {}
+      });
+    });
+    srv.on('error', () => resolve(null));
+    srv.listen(0, '127.0.0.1', () => {
+      hub = { url: 'http://127.0.0.1:' + srv.address().port, token };
+      bootLog('hub ' + hub.url);
+      resolve(hub);
+    });
+  });
+}
+
+async function runCmd(bin, args) {
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(bin, args, { windowsHide: true, stdio: 'ignore' });
+      child.on('exit', (code) => resolve(code == null ? 1 : code));
+      child.on('error', () => resolve(-1));
+    } catch (e) { resolve(-1); }
+  });
+}
+
+async function extractZip(zip, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+  await runCmd(fs.existsSync(tar) ? tar : 'tar', ['-xf', zip, '-C', dest]);
+  if (fs.existsSync(path.join(dest, 'ddddocr_server.py'))) return '';
+  const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+  await runCmd('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+    'Expand-Archive -LiteralPath ' + q(zip) + ' -DestinationPath ' + q(dest) + ' -Force']);
+  if (fs.existsSync(path.join(dest, 'ddddocr_server.py'))) return '';
+  return '解压失败';
+}
+
+// 随包 OCR：首次启动解压到 dataHome/ocr-runtime/<版本>，之后直接复用；旧版本目录顺手清掉
+async function ensureBundledOcr() {
+  if (!app.isPackaged) return;
+  const zip = path.join(process.resourcesPath, 'ocr-runtime.zip');
+  if (!fs.existsSync(zip)) return;
+  let version = 'current';
+  try { version = fs.readFileSync(path.join(process.resourcesPath, 'ocr-runtime.version'), 'utf8').trim() || version; } catch (e) {}
+  version = version.replace(/[^a-z0-9._-]/gi, '').slice(0, 40);
+  if (!version || version === '.' || version === '..' || version.startsWith('.')) version = 'current';
+  const base = path.resolve(dataHome, 'ocr-runtime');
+  const target = path.resolve(base, version);
+  if (!target.startsWith(base + path.sep)) {
+    bootLog('ocr version rejected ' + version);
+    return;
+  }
+  const started = Date.now();
+  if (!fs.existsSync(path.join(target, 'ddddocr_server.py'))) {
+    const tmp = target + '.tmp';
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+    const err = await extractZip(zip, tmp);
+    if (err) {
+      bootLog('ocr extract failed ' + err);
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+      return;
+    }
+    try { fs.rmSync(target, { recursive: true, force: true }); } catch (e) {}
+    fs.renameSync(tmp, target);
+    bootLog('ocr extracted ' + version + ' in ' + (Date.now() - started) + 'ms');
+    try {
+      for (const d of fs.readdirSync(base)) if (d !== version) fs.rmSync(path.join(base, d), { recursive: true, force: true });
+    } catch (e) {}
+  }
+  bundledOcr = target;
+  bootLog('ocr bundled=' + bundledOcr);
+}
+
+function send(channel, data) {
+  try { if (win && !win.isDestroyed()) win.webContents.send(channel, data); } catch (e) {}
+}
+function sendPet(channel, data) {
+  try { if (petWin && !petWin.isDestroyed()) petWin.webContents.send(channel, data); } catch (e) {}
+}
+function normalizeAboutLines(lines) {
+  return (Array.isArray(lines) ? lines : [])
+    .map((s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+function verifyAboutAssets() {
+  const dir = path.join(here, 'renderer', 'assets', 'tips');
+  for (const item of ABOUT_IMAGES) {
+    try {
+      const h = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, item.file))).digest('hex');
+      if (h !== item.sha256) return '赞赏码被修改：' + item.file;
+    } catch (e) {
+      return '赞赏码缺失：' + item.file;
+    }
+  }
+  return '';
+}
+function verifyAboutHtml() {
+  try {
+    const html = fs.readFileSync(INDEX_FILE, 'utf8');
+    if (!html.includes('id="about-card"')) return '关于卡片缺失';
+    const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, '');
+    for (const line of ABOUT_LINES) {
+      if (!text.includes(line.replace(/\s+/g, ''))) return '关于文案缺失';
+    }
+    return '';
+  } catch (e) {
+    return '无法读取界面文件';
+  }
+}
+function failIntegrity(reason) {
+  if (integrityFailed) return;
+  integrityFailed = true;
+  bootLog('integrity fail: ' + reason);
+  try {
+    dialog.showErrorBox('小兔助手 · 完整性校验失败',
+      '“关于与支持”的内容或赞赏码被修改/删除，程序无法继续使用。\n请恢复原始文件后重试。');
+  } catch (e) {}
+  setTimeout(() => { try { app.quit(); } catch (e) {} }, 300);
+}
+function cleanupOldLogs() {
+  const dir = path.join(dataHome, 'logs');
+  const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+  let removed = 0;
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (!/^(status-|preview-|login-report-|run-|ocr-server\.log$)/.test(f)) continue;
+      const full = path.join(dir, f);
+      try {
+        const st = fs.statSync(full);
+        if (st.isFile() && st.mtimeMs < cutoff) { fs.rmSync(full, { force: true }); removed += 1; }
+      } catch (e) {}
+    }
+  } catch (e) {}
+  if (removed) bootLog('logs cleanup removed=' + removed);
+}
+
+function log(line) {
+  const text = String(line == null ? '' : line).trimEnd();
+  if (!text) return;
+  console.log('[app] ' + text);
+}
+function logsPath(name) { return path.join(dataHome, 'logs', name); }
+function stopFlagFor(runKey) { return logsPath('stop-' + previewKey(runKey) + '.flag'); }
+
+function siteLabel(key) { return (SITES[key] && SITES[key].name) || key; }
+function siteOrigin(key) { return (SITES[key] && SITES[key].origin) || ('https://' + key); }
+function validPlatform(key) {
+  if (Object.prototype.hasOwnProperty.call(SITES, key)) return true;
+  // 允许自定义租户域名，但拒绝以 - 开头的参数样式，避免被引擎当成命令行选项
+  return !String(key).startsWith('-') && /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(String(key));
+}
+
+function clamp(v, min, max) { return Math.min(max, Math.max(min, Number(v))); }
+function newAccountId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+function runKeyOf(platform, acc) { return previewKey((acc && acc.profile) || (platform + '__' + ((acc && acc.id) || 'default'))); }
+
+function accountsOf(cfg, platform) {
+  const list = cfg && cfg.accounts && cfg.accounts[platform];
+  return Array.isArray(list) ? list : [];
+}
+function accountOf(cfg, platform, accountId) {
+  return accountsOf(cfg, platform).find((a) => a.id === accountId) || null;
+}
+function platformKeys(cfg) {
+  const keys = Object.keys(SITES);
+  for (const k of Object.keys((cfg && cfg.accounts) || {})) {
+    if (keys.indexOf(k) < 0 && accountsOf(cfg, k).length) keys.push(k);
+  }
+  return keys;
+}
+
+function runOf(runKey, meta = {}) {
+  let r = runs.get(runKey);
+  if (!r) {
+    r = {
+      engine: null, loginProc: null, phase: 'idle', restarts: 0, stopping: false,
+      startedAt: 0, phaseAt: 0, reason: '', platform: '', accountId: '', label: '', username: '',
+    };
+    runs.set(runKey, r);
+  }
+  for (const k of Object.keys(meta)) if (meta[k] !== undefined) r[k] = meta[k];
+  return r;
+}
+function activeRun(runKey) {
+  const r = runs.get(runKey);
+  return !!(r && (r.engine || r.loginProc));
+}
+function activeKeys() {
+  const out = [];
+  for (const [key] of runs) if (activeRun(key)) out.push(key);
+  return out;
+}
+
+function petSummary() {
+  const items = [];
+  for (const [runKey, r] of runs) {
+    const active = ACTIVE_PHASES.includes(r.phase);
+    const alert = r.phase === 'need-login' || r.phase === 'error';
+    if (!active && !alert) continue;
+    if (!active && r.phaseAt && Date.now() - r.phaseAt > 20 * 60000) continue;
+    const st = (statusCache.get(runKey) || {}).obj || null;
+    items.push({
+      runKey,
+      platform: r.platform,
+      platformLabel: siteLabel(r.platform),
+      account: r.label || r.username || '',
+      phase: r.phase,
+      state: (st && st.state) || '',
+      course: (st && st.course) || null,
+      node: (st && st.node) || null,
+      updatedAt: (st && st.updatedAt) || '',
+    });
+  }
+  items.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const hasError = items.some((i) => i.phase === 'error');
+  const hasAlert = items.some((i) => i.phase === 'need-login' || i.state === 'captcha');
+  const count = items.length;
+  const doneFresh = !count && lastDone.at && Date.now() - lastDone.at < 90000;
+  return {
+    state: count ? 'active' : doneFresh ? 'done' : 'idle',
+    mood: hasError ? 'sad' : hasAlert ? 'alert' : count ? 'busy' : doneFresh ? 'happy' : 'sleep',
+    title: doneFresh ? '看完啦' : '',
+    doneLabel: doneFresh ? lastDone.label : '',
+    items: items.slice(0, 6),
+    count,
+    hideWindow: loadConfig().hideWindow !== false,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function pushPet() { sendPet('pet:status', petSummary()); }
+
+function setPhase(runKey, next, extra = {}) {
+  const r = runOf(runKey);
+  r.phase = next;
+  r.phaseAt = Date.now();
+  send('app:phase', Object.assign({ key: runKey, platform: r.platform, accountId: r.accountId, label: r.label, phase: next }, extra));
+  pushPet();
+}
+
+function configPath() { return path.join(dataHome, 'config.json'); }
+let cfgCache = null;
+let cfgMtime = 0;
+
+function normalizeHost(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw);
+    return /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname) ? u.hostname : '';
+  } catch (e) { return ''; }
+}
+
+function writeConfigFile(cfg) {
+  try {
+    fs.mkdirSync(path.dirname(configPath()), { recursive: true });
+    fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2));
+  } catch (e) { bootLog('config write fail ' + (e && e.message)); }
+}
+
+// 旧版“每平台单账号 + 时长”迁移成 accounts[platform] = [{ id, profile, username, remark, ... }]
+// 迁移出的账号沿用旧 profile 目录，之前的登录会话不丢。
+function migrateConfig(cfg) {
+  let changed = false;
+  const old = cfg.accounts;
+  const next = {};
+  if (old && typeof old === 'object' && !Array.isArray(old)) {
+    for (const [rawKey, val] of Object.entries(old)) {
+      if (Array.isArray(val)) { next[rawKey] = val; continue; }
+      changed = true;
+      if (!val || typeof val !== 'object') continue;
+      let platform = SITES[rawKey] ? rawKey : '';
+      if (!platform) {
+        for (const [sk, sv] of Object.entries(SITES)) {
+          try { if (new URL(sv.origin).hostname === rawKey) platform = sk; } catch (e) {}
+        }
+      }
+      if (!platform) platform = rawKey;
+      const list = next[platform] = next[platform] || [];
+      if (list.some((a) => a.profile === rawKey)) continue;
+      list.push({
+        id: 'legacy',
+        profile: rawKey,
+        username: val.username || '',
+        passwordEnc: val.passwordEnc,
+        passwordPlain: val.passwordPlain,
+        remark: '',
+      });
+    }
+    for (const [key, list] of Object.entries(next)) {
+      const seen = new Set();
+      for (const acc of list) {
+        if (!acc.id || seen.has(acc.id)) { acc.id = newAccountId(); changed = true; }
+        seen.add(acc.id);
+        if (!acc.profile) { acc.profile = previewKey(key + '__' + acc.id); changed = true; }
+      }
+    }
+    cfg.accounts = next;
+  } else {
+    cfg.accounts = {};
+    changed = true;
+  }
+  for (const k of ['site', 'origin', 'minutes', 'username', 'passwordEnc', 'passwordPlain']) {
+    if (k in cfg) { delete cfg[k]; changed = true; }
+  }
+  if (changed) writeConfigFile(cfg);
+  return cfg;
+}
+
+function applyDefaults(cfg) {
+  if (cfg.pet === undefined) cfg.pet = true;
+  if (cfg.hideWindow === undefined) cfg.hideWindow = true;
+  if (!['auto', 'chrome', 'msedge'].includes(cfg.browser)) cfg.browser = 'auto';
+  const size = Number(cfg.petSize);
+  cfg.petSize = Number.isFinite(size) ? clamp(size, 0.7, 1.5) : 1;
+  const op = Number(cfg.petOpacity);
+  cfg.petOpacity = Number.isFinite(op) ? clamp(op, 0.3, 1) : 1;
+  const script = cfg.script && typeof cfg.script === 'object' ? cfg.script : {};
+  cfg.script = {
+    autoPlay: script.autoPlay !== false,
+    autoNext: script.autoNext !== false,
+    muted: script.muted !== false,
+  };
+  if (cfg.ocrAuto === undefined) cfg.ocrAuto = true;
+  cfg.ocrAuto = cfg.ocrAuto !== false;
+  return cfg;
+}
+
+function loadConfig() {
+  let mtime = 0;
+  try { mtime = fs.statSync(configPath()).mtimeMs; } catch (e) {}
+  if (cfgCache && mtime && mtime === cfgMtime) return cfgCache;
+  let cfg = {};
+  try { cfg = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch (e) { cfg = {}; }
+  cfg = applyDefaults(migrateConfig(cfg));
+  cfgCache = cfg;
+  try { cfgMtime = fs.statSync(configPath()).mtimeMs; } catch (e) { cfgMtime = 0; }
+  return cfg;
+}
+
+function saveConfig(patch) {
+  const cfg = Object.assign({}, loadConfig(), patch);
+  writeConfigFile(cfg);
+  cfgCache = cfg;
+  try { cfgMtime = fs.statSync(configPath()).mtimeMs; } catch (e) { cfgMtime = 0; }
+  return cfg;
+}
+
+function decryptAccount(acc) {
+  if (!acc) return '';
+  if (acc.passwordEnc) {
+    try { return safeStorage.decryptString(Buffer.from(acc.passwordEnc, 'base64')); } catch (e) { return ''; }
+  }
+  return acc.passwordPlain || '';
+}
+function hasAccountPassword(acc) { return !!(acc && (acc.passwordEnc || acc.passwordPlain)); }
+
+function childEnv(extra = {}) {
+  const ocr = ocrState.state === 'ready' ? ocrState.base : '0';
+  return Object.assign({}, process.env, {
+    ELECTRON_RUN_AS_NODE: '1',
+    CDCAS_DATA_HOME: dataHome,
+    CDCAS_OCR: ocrEnabled() ? ocr : '0',
+    CDCAS_OCR_MANAGED: '1',
+    CDCAS_OCR_HOME: ocrState.home || '',
+    CDCAS_CLOAK_MAIN: '1',              // 隐身守护由主进程统一持有，引擎不再各拉一份 PowerShell
+    CDCAS_HUB: hub.url,                  // 本地 RPC：会话快照加解密
+    CDCAS_HUB_TOKEN: hub.token,
+  }, extra);
+}
+
+function onFrame(key, payload) {
+  try {
+    const f = JSON.parse(payload);
+    if (!f || !f.b64) return;
+    lastFrameAt.set(key, Date.now());
+    // 渲染层只显示当前选中账号；非焦点账号的帧不再跨进程搬运
+    if (key !== focusKey) return;
+    // 转成二进制再发：Electron 结构克隆直接传 Uint8Array，比 base64 字符串少 1/3 体积，
+    // 渲染端也用 Blob + createImageBitmap 解码，不再每帧拼 data URL / 重新布局 <img>。
+    const bytes = Buffer.from(f.b64, 'base64');
+    send('app:frame', { key, w: f.w || 0, h: f.h || 0, bytes, at: Date.now() });
+  } catch (e) {}
+}
+
+// 子进程回传：@@frame 画面；@@win 显示/隐藏窗口的结果（守护进程执行完才回复）；其余当日志
+const winWaiters = new Map();   // runKey -> [{ resolve, reject }]
+function wireChild(proc, key) {
+  if (proc.stdout) proc.stdout.setEncoding('utf8');
+  if (proc.stderr) proc.stderr.setEncoding('utf8');
+  // 子进程退出后管道会 EPIPE：写 stdin / 读 stdout 都必须挂 error 处理，
+  // 否则会变成一个未捕获异常把主进程带崩（表现为"开着开着整个窗口消失"）
+  const swallow = (where) => (e) => { try { bootLog(where + ' ' + (e && e.message)); } catch (err) {} };
+  if (proc.stdin) proc.stdin.on('error', swallow('child stdin error'));
+  if (proc.stdout) proc.stdout.on('error', swallow('child stdout error'));
+  if (proc.stderr) proc.stderr.on('error', swallow('child stderr error'));
+  let buf = '';
+  const onData = (chunk) => {
+    buf += chunk;
+    for (;;) {
+      const i = buf.indexOf('\n');
+      if (i < 0) break;
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (line.startsWith('@@frame ')) onFrame(key, line.slice(8));
+      else if (line.startsWith('@@win ')) {
+        const ok = line.slice(6).trim() === 'ok';
+        const q = winWaiters.get(key);
+        if (q && q.length) q.shift().resolve(ok);
+      }
+      else if (line.trim()) log('[' + key + '] ' + line.trim());
+    }
+    if (buf.length > 2 * 1024 * 1024) buf = '';
+  };
+  if (proc.stdout) proc.stdout.on('data', onData);
+  if (proc.stderr) proc.stderr.on('data', onData);
+  proc.on('exit', () => {
+    const q = winWaiters.get(key);
+    if (q && q.length) { q.splice(0).forEach((w) => w.resolve(false)); }
+  });
+}
+
+function killTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') execFile('taskkill', ['/pid', String(pid), '/T', '/F'], () => {});
+  else { try { process.kill(pid, 'SIGKILL'); } catch (e) {} }
+}
+
+function writeProc(proc, line) {
+  try { if (proc && proc.stdin && proc.stdin.writable) proc.stdin.write(line + '\n'); } catch (e) {}
+}
+function setLive(runKey, on) {
+  const r = runs.get(runKey);
+  const proc = r && (r.engine || r.loginProc);
+  if (proc) writeProc(proc, '@@live ' + (on ? '1' : '0'));
+}
+// 预览焦点：只有当前选中的账号持续推流，其余账号暂停 screencast，省 CPU/内存/IPC
+function setFocus(key) {
+  key = String(key || '');
+  if (key === focusKey) return;
+  focusKey = key;
+  if (key) lastFocusKey = key;
+  for (const k of runs.keys()) setLive(k, k === key);
+}
+
+function ocrEnabled() { return loadConfig().ocrAuto !== false; }
+
+function setOcrState(patch) {
+  ocrState = Object.assign({}, ocrState, patch);
+  bootLog('ocr state=' + ocrState.state + ' base=' + ocrState.base + ' reason=' + (ocrState.reason || ''));
+  send('app:ocr', { state: ocrState.state, base: ocrState.base, reason: ocrState.reason });
+}
+
+// OCR 运行时目录：随包解压目录优先；开发态由 ocr.mjs 决定（仓库 ocr/ 或从 build zip 解压到 .userdata/ocr-dev）
+function ocrHome() {
+  if (process.env.CDCAS_OCR_HOME && ocrHomeUsable(process.env.CDCAS_OCR_HOME)) return process.env.CDCAS_OCR_HOME;
+  if (bundledOcr && ocrHomeUsable(bundledOcr)) return bundledOcr;
+  return resolveOcrHome() || '';
+}
+
+// 软件一打开就拉起 OCR，登录/连播时直接可用：
+// 1) 默认端口已有健康服务（外部启动的、或上次没退干净）→ 直接复用，不托管、退出时不关
+// 2) 否则解压随包运行时，挑一个空闲端口（默认 8899 被占就换）拉起服务，等 /health 就绪
+// 失败不缓存：下次启动账号或点「重试」时再来一遍
+async function startOcr(force = false) {
+  if (!ocrEnabled()) {
+    setOcrState({ state: 'off', base: '', home: '', reason: 'disabled', pid: 0, owned: false });
+    return { ok: false, disabled: true };
+  }
+  if (ocrPromise && !force) return ocrPromise;
+  // 已经就绪就直接复用：重复走一遍健康检查会把 owned/pid 覆盖成“外部服务”，退出时就不关自己拉起的服务了
+  if (!force && ocrState.state === 'ready' && ocrState.base) {
+    return { ok: true, base: ocrState.base, started: false, owned: !!ocrState.owned };
+  }
+  setOcrState({ state: 'starting', reason: '' });
+  ocrPromise = (async () => {
+    try {
+      if (app.isPackaged) await ensureBundledOcr();
+      const base = ocrBase();
+      const health = await ocrHealth(base, 1500);
+      // 只复用确认是 ddddocr 且通过鉴权的服务：任何在本机“碰巧”回 true 的端口都不认
+      if (health.ok && health.json && health.json.engine === 'ddddocr') {
+        process.env.CDCAS_OCR = base;
+        setOcrState({ state: 'ready', base, home: ocrState.home || process.env.CDCAS_OCR_HOME || '', reason: '', pid: 0, owned: false });
+        log('OCR：已连接 ' + base + '（外部服务，复用）');
+        return { ok: true, base, started: false };
+      }
+      const home = ocrHome();
+      if (!home) {
+        setOcrState({ state: 'error', base: '', reason: '缺少 OCR 运行时（ocr-runtime.zip）' });
+        log('OCR：缺少运行时，自动验证码不可用');
+        return { ok: false, reason: 'missing-runtime' };
+      }
+      const port = await freePort('127.0.0.1', 8899);
+      const r = await startOcrServer({ home, port, waitMs: 90000, dataHome });
+      if (!r.ok) {
+        setOcrState({ state: 'error', base: r.base, home, reason: r.reason || '启动失败', pid: 0, owned: false });
+        log('OCR：启动失败（' + (r.reason || '') + '）');
+        return r;
+      }
+      process.env.CDCAS_OCR = r.base;
+      process.env.CDCAS_OCR_HOME = home;
+      setOcrState({ state: 'ready', base: r.base, home, reason: '', pid: r.pid || 0, owned: true });
+      log('OCR：已启动 ' + r.base + '（' + Math.round((r.ms || 0) / 1000) + ' 秒）' + (port !== 8899 ? '，默认端口被占用，已换端口' : ''));
+      return r;
+    } catch (e) {
+      setOcrState({ state: 'error', reason: 'exception: ' + (e && e.message || e), pid: 0, owned: false });
+      log('OCR：异常 ' + (e && e.message || e));
+      return { ok: false, reason: 'exception' };
+    } finally {
+      ocrPromise = null;
+    }
+  })();
+  return ocrPromise;
+}
+
+function stopOcr() {
+  if (ocrState.owned && ocrState.pid) killPid(ocrState.pid);
+  ocrPromise = null;
+  setOcrState({ state: 'off', base: '', home: '', reason: 'disabled', pid: 0, owned: false });
+  delete process.env.CDCAS_OCR;
+  log('OCR：已关闭');
+}
+
+function ocrForRenderer() {
+  return { state: ocrState.state, base: ocrState.base, reason: ocrState.reason };
+}
+
+// 启动自检：逐个账号试解密码。解不开的（数据目录/应用名变更导致密钥不匹配），用历史数据目录里的
+// 旧 Local State 当密钥解回明文，再用当前密钥重新加密写回——账号、登录记录、备注全部保留。
+async function selfCheckVault() {
+  if (!safeStorage.isEncryptionAvailable()) return;
+  const cfg = loadConfig();
+  const locked = [];
+  for (const [platform, list] of Object.entries(cfg.accounts || {})) {
+    for (const acc of list || []) {
+      if (!acc || !acc.passwordEnc) continue;
+      try { safeStorage.decryptString(Buffer.from(acc.passwordEnc, 'base64')); }
+      catch (e) { locked.push({ platform, acc }); }
+    }
+  }
+  let recovered = 0;
+  const currentKey = readKeyOf(app.getPath('userData'));
+  if (locked.length) {
+    const exeDir = path.dirname(app.getPath('exe'));
+    const dirs = [dataHome, path.join(exeDir, DATA_DIR_NAME), ...LEGACY_DATA_DIRS.map((n) => path.join(exeDir, n)), ...legacyAppDataDirs(app.getPath('appData'))];
+    const candidates = keyCandidates(dirs).filter((c) => c.key !== currentKey);
+    bootLog('vault: ' + locked.length + ' 个账号密码解不开，候选密钥 ' + candidates.length + ' 个');
+    for (const c of candidates) {
+      const plain = await probeDecrypt(path.join(c.dir, 'Local State'), locked.map((l) => l.acc.passwordEnc));
+      if (!plain) continue;
+      const still = [];
+      locked.forEach((l, i) => {
+        const p = plain[i];
+        if (p == null || !p) { still.push(l); return; }
+        try {
+          l.acc.passwordEnc = safeStorage.encryptString(p).toString('base64');
+          delete l.acc.passwordPlain;
+          recovered += 1;
+        } catch (e) { still.push(l); }
+      });
+      locked.length = 0;
+      locked.push(...still);
+      if (!locked.length) break;
+    }
+    if (recovered) {
+      writeConfigFile(cfg);
+      log('账号密码已按旧密钥自动恢复（' + recovered + ' 个），账号无需重录');
+    }
+    if (locked.length) {
+      log('有 ' + locked.length + ' 个账号的旧密码解不开，沿用已保存的登录记录继续运行；需要时在账号设置里重录密码');
+    }
+  }
+  for (const l of locked) lockedKeys.add(runKeyOf(l.platform, l.acc));
+  bootLog('vault: locked=' + locked.length + ' recovered=' + recovered);
+  if (locked.length || recovered) send('app:refresh', {});
+}
+
+function runLogin(platform, acc, pass, runKey) {
+  return new Promise((resolve) => {
+    const r = runOf(runKey);
+    const cfg = loadConfig();
+    const env = childEnv({
+      CDCAS_PROFILE: runKey,
+      CDCAS_HIDDEN: cfg.hideWindow !== false ? '1' : '0',
+      CDCAS_BROWSER: cfg.browser || 'auto',
+    });
+    // stdio 带 ipc：账号密码走匿名管道，不写文件、不进环境变量（Chrome 也就继承不到）
+    const child = spawn(process.execPath, [path.join(engineDir, 'login.mjs'), platform], {
+      cwd: root, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    });
+    r.loginProc = child;
+    wireChild(child, runKey);
+    setLive(runKey, runKey === focusKey);
+    cloakTarget(runKey, { parent: child.pid }).then(() => {
+      if (hiddenNow()) cloakHide(runKey);
+    });
+    child.on('message', (m) => {
+      if (!m || m.t !== 'auth-ready') return;
+      try { child.send({ t: 'auth', user: (acc && acc.username) || '', pass: pass || '' }); } catch (e) {}
+    });
+    child.on('exit', (code) => { r.loginProc = null; resolve(code == null ? 1 : code); });
+    child.on('error', (e) => { log('[' + runKey + '] 登录进程启动失败：' + e.message); r.loginProc = null; resolve(1); });
+  });
+}
+function hiddenNow() { return loadConfig().hideWindow !== false; }
+
+async function beginRun(platform, accountId) {
+  const cfg0 = loadConfig();
+  const acc = accountOf(cfg0, platform, accountId);
+  if (!acc) {
+    log('[' + platform + '] 账号不存在，取消启动');
+    return;
+  }
+  const runKey = runKeyOf(platform, acc);
+  const r = runOf(runKey, {
+    platform,
+    accountId,
+    label: acc.remark || acc.username || '',
+    username: acc.username || '',
+  });
+  try {
+    if (r.stopping) { setPhase(runKey, 'idle'); finishRun(runKey); return; }
+    r.startedAt = Date.now();
+    setPhase(runKey, 'preparing');
+    log('[' + runKey + '] 站点：' + platform);
+    await startOcr();
+    if (r.stopping) { setPhase(runKey, 'idle'); finishRun(runKey); return; }
+    const accNow = accountOf(loadConfig(), platform, accountId);
+    if (!accNow) { log('[' + runKey + '] 账号已被删除，取消启动'); setPhase(runKey, 'idle'); finishRun(runKey); return; }
+
+    setPhase(runKey, 'login');
+    // 密码解不开时不清账号：留空密码走「复用会话 / 在预览里手动登录」，登录记录仍在
+    const pass = lockedKeys.has(runKey) ? '' : decryptAccount(accNow);
+    // 有会话快照就直接复用：引擎（反正要启动）会先访问课程页校验登录态，
+    // 真失效会以退出码 3 回来，那时 forceLogin 已置位，再走完整登录。
+    // 不再因为"快照超过 30 分钟"就多开一个 login 进程——那等于每次启动都冷启两次 Chrome。
+    const reuseSession = !r.forceLogin && stateAge(runKey) < SESSION_TTL;
+    if (reuseSession) {
+      log('[' + runKey + '] 会话快照较新，跳过登录窗口');
+      setPhase(runKey, 'starting');
+    } else {
+      log('[' + runKey + '] 检查登录状态…');
+      await cloakTarget(runKey, { path: profileDirOf(runKey) });
+      if (hiddenNow()) cloakHide(runKey);
+      const code = await runLogin(platform, accNow, pass, runKey);
+      if (r.stopping || code === 4) { setPhase(runKey, 'idle'); finishRun(runKey); return; }
+      if (code !== 0) {
+        r.reason = lockedKeys.has(runKey) ? '密码需要重新输入（数据目录变更），账号和登录记录都保留' : '自动登录未完成';
+        setPhase(runKey, 'need-login', { code });
+        log('[' + runKey + '] 自动登录未完成（' + code + '）');
+        finishRun(runKey, code);
+        return;
+      }
+      r.forceLogin = false;
+    }
+
+    try { fs.rmSync(stopFlagFor(runKey), { force: true }); } catch (e) {}
+    setPhase(runKey, 'starting');
+    const cfg = loadConfig();
+    r.engine = spawn(process.execPath, [
+      path.join(engineDir, 'run-course.mjs'), platform,
+    ], {
+      cwd: root,
+      env: childEnv({
+        CDCAS_PROFILE: runKey,
+        CDCAS_HIDDEN: cfg.hideWindow !== false ? '1' : '0',
+        CDCAS_BROWSER: cfg.browser || 'auto',
+        CDCAS_SCRIPT_CFG: JSON.stringify(cfg.script || {}),
+      }),
+      windowsHide: true,
+    });
+    wireChild(r.engine, runKey);
+    setLive(runKey, runKey === focusKey);
+    cloakTarget(runKey, { path: profileDirOf(runKey), parent: r.engine.pid }).then(() => {
+      if (hiddenNow()) cloakHide(runKey);
+    });
+    r.engine.on('exit', (exitCode) => {
+      r.engine = null;
+      log('[' + runKey + '] 连播引擎退出（' + exitCode + '）');
+      if (r.stopping) { r.stopping = false; setPhase(runKey, 'idle'); finishRun(runKey, -1); return; }
+      if (exitCode === 3 && r.restarts < 3) {
+        r.restarts += 1;
+        r.forceLogin = true;   // 会话确实失效：下一次必须完整登录，不能再跳
+        log('[' + runKey + '] 登录态失效，自动重登后继续（第 ' + r.restarts + ' 次）');
+        const c = loadConfig();
+        const a = accountOf(c, platform, accountId);
+        if (hasAccountPassword(a) && decryptAccount(a)) setTimeout(() => { if (!r.stopping) beginRun(platform, accountId); }, 2500);
+        else { setPhase(runKey, 'need-login'); finishRun(runKey, exitCode); }
+        return;
+      }
+      setPhase(runKey, exitCode === 0 ? 'idle' : 'error', { code: exitCode });
+      if (exitCode === 0) lastDone = { at: Date.now(), label: r.label || r.username || '' };
+      finishRun(runKey, exitCode);
+    });
+    r.engine.on('error', (e) => {
+      log('[' + runKey + '] 引擎启动失败：' + e.message);
+      r.engine = null;
+      setPhase(runKey, 'error', { code: -1 });
+      finishRun(runKey, -1);
+    });
+    setPhase(runKey, 'running');
+    log('[' + runKey + '] 已启动连播引擎');
+  } catch (e) {
+    log('[' + runKey + '] 启动失败：' + (e && e.message || e));
+    setPhase(runKey, 'error', { code: -1 });
+    finishRun(runKey, -1);
+  }
+}
+
+// 不设并发上限：账号数量由用户自己决定，排队逻辑保留但永不触发
+function maxConcurrent() {
+  return Infinity;
+}
+function busyCount() {
+  let n = 0;
+  for (const r of runs.values()) {
+    if (r.engine || r.loginProc) { n += 1; continue; }
+    if (r.phase === 'preparing' || r.phase === 'login' || r.phase === 'starting' || r.phase === 'running' || r.phase === 'stopping') n += 1;
+  }
+  return n;
+}
+function queueIndex(platform, accountId) {
+  return pendingQueue.findIndex((x) => x.platform === platform && x.accountId === accountId);
+}
+function drainQueue() {
+  const cap = maxConcurrent();
+  while (pendingQueue.length && busyCount() < cap) {
+    const item = pendingQueue.shift();
+    const acc = accountOf(loadConfig(), item.platform, item.accountId);
+    if (!acc) continue;
+    const runKey = runKeyOf(item.platform, acc);
+    const r = runs.get(runKey);
+    if (!r || r.stopping || r.phase !== 'queued') continue;
+    startAccount(item.platform, item.accountId, { fromQueue: true });
+  }
+}
+
+function startAccount(platform, accountId, opts = {}) {
+  const cfg = loadConfig();
+  const acc = accountOf(cfg, platform, accountId);
+  if (!acc) return { ok: false, error: '账号不存在' };
+  const runKey = runKeyOf(platform, acc);
+  const cur = runs.get(runKey);
+  if (cur && (cur.phase === 'queued' || activeRun(runKey) || (ACTIVE_PHASES.includes(cur.phase) && !cur.stopping))) {
+    return { ok: false, busy: true };
+  }
+  // 同平台允许不同账号各开一个窗口；同一个学号只允许跑一份
+  const dup = [...runs].find(([k, rr]) => k !== runKey
+    && rr.platform === platform
+    && rr.username && acc.username
+    && rr.username.toLowerCase() === acc.username.toLowerCase()
+    && (rr.engine || rr.loginProc || (ACTIVE_PHASES.includes(rr.phase) && !rr.stopping)));
+  if (dup) {
+    log('[' + runKey + '] 同平台同学号已在运行，拒绝重复启动');
+    return { ok: false, duplicate: true, error: '同平台同学号已在运行' };
+  }
+  if (!acc.username || !hasAccountPassword(acc)) {
+    const r = runOf(runKey, { platform, accountId, label: acc.remark || acc.username || '', username: acc.username || '' });
+    r.phase = 'need-account';
+    r.phaseAt = Date.now();
+    r.reason = '请先保存学号和密码';
+    send('app:phase', { key: runKey, platform, accountId, phase: 'need-account', reason: r.reason });
+    pushPet();
+    return { ok: false, needAccount: true, platform, accountId };
+  }
+  // 密钥不匹配（数据目录变更）时不要求删账号：保留账号与登录记录，先按已有会话跑；会话失效再在预览里手动登录
+  if (!decryptAccount(acc)) lockedKeys.add(runKey);
+  else lockedKeys.delete(runKey);
+  const r = runOf(runKey, {
+    platform,
+    accountId,
+    label: acc.remark || acc.username || '',
+    username: acc.username || '',
+  });
+  r.stopping = false;
+  r.restarts = 0;
+  r.forceLogin = false;
+  r.reason = '';
+  // 不限制并发：每个账号各开一个窗口，想同时跑几个就跑几个
+  setPhase(runKey, 'preparing');
+  beginRun(platform, accountId);
+  return { ok: true, runKey };
+}
+
+// 全部运行：同平台的每个账号各开一个窗口并发（平台只禁止同一个学号重复开）
+function startAll(platform) {
+  const cfg = loadConfig();
+  const accounts = accountsOf(cfg, platform);
+  if (!accounts.length) return { ok: false, needAccount: true, platform, empty: true };
+  let started = 0;
+  let skipped = 0;
+  let busy = 0;
+  let queued = 0;
+  for (const acc of accounts) {
+    if (!acc.username || !hasAccountPassword(acc)) { skipped += 1; continue; }
+    const res = startAccount(platform, acc.id);
+    if (res.ok) { started += 1; if (res.queued) queued += 1; }
+    else if (res.busy) busy += 1;
+    else skipped += 1;
+  }
+  if (!started && !busy) {
+    const noPass = accounts.find((a) => !a.username || !hasAccountPassword(a));
+    return { ok: false, needAccount: true, platform, accountId: noPass ? noPass.id : '' };
+  }
+  return { ok: true, started, skipped, busy, queued };
+}
+
+function finishRun(runKey, exitCode) {
+  const r = runs.get(runKey);
+  if (!r) return;
+  windowShown.delete(runKey);
+  const c = cloak;
+  if (c) c.drop(runKey).catch(() => {});
+  if (exitCode === 0) lastDone = { at: Date.now(), label: r.label || r.username || '' };
+  pushPet();
+  setTimeout(drainQueue, 0);
+}
+
+function stopRun(runKey) {
+  const r = runs.get(runKey);
+  if (!r) return;
+  const qi = pendingQueue.findIndex((x) => x.runKey === runKey);
+  if (qi >= 0) pendingQueue.splice(qi, 1);
+  if (r.phase === 'queued' && !r.engine && !r.loginProc) {
+    r.stopping = true;
+    setPhase(runKey, 'idle');
+    log('[' + runKey + '] 已取消排队');
+    finishRun(runKey, -1);
+    return;
+  }
+  if (!activeRun(runKey)) {
+    // 进程还没起来也要能取消：beginRun 在 await 之后会检查 stopping
+    r.stopping = true;
+    setPhase(runKey, 'idle');
+    return;
+  }
+  r.stopping = true;
+  setPhase(runKey, 'stopping');
+  const stopFlag = stopFlagFor(runKey);
+  const writeFlag = () => {
+    try {
+      fs.mkdirSync(path.dirname(stopFlag), { recursive: true });
+      fs.writeFileSync(stopFlag, '1');
+    } catch (e) {}
+  };
+  writeFlag();
+  // 子进程启动时会清掉旧的停止标志；停止期间持续重写，避免启动瞬间的竞态
+  const keepFlag = setInterval(() => {
+    if (!r.stopping) { clearInterval(keepFlag); return; }
+    writeFlag();
+  }, 500);
+  log('[' + runKey + '] 已请求停止，等待浏览器关闭…');
+  setTimeout(() => {
+    clearInterval(keepFlag);
+    if (r.engine) { log('[' + runKey + '] 优雅停止超时，强制结束引擎'); killTree(r.engine.pid); }
+    if (r.loginProc) { log('[' + runKey + '] 优雅停止超时，强制结束登录进程'); killTree(r.loginProc.pid); }
+  }, 15000);
+}
+
+function stopAll(platform) {
+  let stopped = 0;
+  for (let i = pendingQueue.length - 1; i >= 0; i--) {
+    if (pendingQueue[i].platform === platform) pendingQueue.splice(i, 1);
+  }
+  for (const [runKey, r] of runs) {
+    if (r.platform !== platform) continue;
+    if (r.phase === 'queued') { stopped += 1; stopRun(runKey); continue; }
+    if (r.engine || r.loginProc || (ACTIVE_PHASES.includes(r.phase) && !r.stopping)) {
+      stopped += 1;
+      stopRun(runKey);
+    }
+  }
+  return { ok: true, stopped };
+}
+
+function stopAccount(platform, accountId) {
+  const acc = accountOf(loadConfig(), platform, accountId);
+  if (!acc) return { ok: true };
+  const runKey = runKeyOf(platform, acc);
+  const r = runs.get(runKey);
+  if (r && (r.phase === 'queued' || activeRun(runKey) || (ACTIVE_PHASES.includes(r.phase) && !r.stopping))) stopRun(runKey);
+  return { ok: true };
+}
+
+function startFlow(p) {
+  const platform = String((p && p.platform) || '');
+  if (!platform) return { ok: false, error: '缺少平台' };
+  if (!validPlatform(platform)) return { ok: false, error: '不支持的平台' };
+  if (p.accountId) return startAccount(platform, p.accountId);
+  return startAll(platform);
+}
+
+function stopFlow(p) {
+  const platform = String((p && p.platform) || '');
+  if (!platform) return { ok: false, error: '缺少平台' };
+  if (!validPlatform(platform)) return { ok: false, error: '不支持的平台' };
+  if (p.accountId) return stopAccount(platform, p.accountId);
+  return stopAll(platform);
+}
+
+function pollStatus() {
+  let files = [];
+  try { files = fs.readdirSync(path.join(dataHome, 'logs')).filter((f) => /^status-.+\.json$/.test(f)); } catch (e) { return; }
+  let changed = false;
+  for (const f of files) {
+    const full = logsPath(f);
+    const key = f.replace(/^status-/, '').replace(/\.json$/, '');
+    let st = null;
+    try { st = fs.statSync(full); } catch (e) { continue; }
+    const cached = statusCache.get(key);
+    if (cached && cached.mtime === st.mtimeMs) continue;
+    let raw = '';
+    try { raw = fs.readFileSync(full, 'utf8'); } catch (e) { continue; }
+    if (cached && cached.raw === raw) { cached.mtime = st.mtimeMs; continue; }
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { continue; }
+    const r = runs.get(key);
+    if (r && r.startedAt && Date.parse(data.updatedAt || 0) < r.startedAt - 5000) continue;
+    statusCache.set(key, { raw, obj: data, mtime: st.mtimeMs });
+    send('app:status', { key, data });
+    changed = true;
+  }
+  if (changed) pushPet();
+}
+
+// screencast 是主通道；文件预览只在 screencast 不可用/超时时兜底
+function pollPreview() {
+  let files = [];
+  try { files = fs.readdirSync(path.join(dataHome, 'logs')).filter((f) => /^preview-.+\.jpg$/.test(f)); } catch (e) { return; }
+  for (const f of files) {
+    const full = logsPath(f);
+    const key = f.replace(/^preview-/, '').replace(/\.jpg$/, '');
+    if (key !== focusKey) continue;
+    let st = null;
+    try { st = fs.statSync(full); } catch (e) { continue; }
+    if (Date.now() - st.mtimeMs > 20000) continue;
+    if (lastFrameAt.has(key) && Date.now() - lastFrameAt.get(key) < 8000) continue;
+    if (lastFilePreview.get(key) === st.mtimeMs) continue;
+    lastFilePreview.set(key, st.mtimeMs);
+    try {
+      const buf = fs.readFileSync(full);
+      send('app:preview', { key, dataUrl: 'data:image/jpeg;base64,' + buf.toString('base64'), at: st.mtimeMs });
+    } catch (e) {}
+  }
+}
+
+// 只允许应用自己的两个本地页面：防止把外部 HTML/文件拖进窗口后拿到 preload 特权桥
+function cleanUrl(url) {
+  return String(url || '').split('#')[0].split('?')[0];
+}
+function trustedUrl(url) {
+  const u = cleanUrl(url);
+  return u === INDEX_URL || u === PET_URL;
+}
+function trustedSender(e) {
+  try { return !!(e && e.senderFrame && trustedUrl(e.senderFrame.url)); } catch (err) { return false; }
+}
+function lockZoom(wc) {
+  try {
+    const p = wc.setVisualZoomLevelLimits(1, 1);
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch (e) {}
+}
+function lockNavigation(wc) {
+  wc.on('will-navigate', (e, url) => {
+    if (trustedUrl(url)) return;
+    e.preventDefault();
+    bootLog('blocked navigation ' + url);
+  });
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-attach-webview', (e) => e.preventDefault());
+  // 防止 Ctrl +/-/0 把整个界面缩放到非整数倍而发虚
+  wc.on('before-input-event', (e, input) => {
+    if (!input || !input.control) return;
+    if (input.key === '+' || input.key === '=' || input.key === '-' || input.key === '0') e.preventDefault();
+  });
+}
+
+function createWindow() {
+  firstPaintOk = false;
+  win = new BrowserWindow({
+    width: 1040,
+    height: 820,
+    minWidth: 920,
+    minHeight: 680,
+    title: APP_NAME,
+    backgroundColor: '#fff7ed',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(here, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: true,
+    },
+  });
+  lockNavigation(win.webContents);
+  win.webContents.on('did-start-loading', () => { aboutVerified = false; });
+  win.webContents.on('did-finish-load', () => {
+    firstPaintOk = true;
+    lockZoom(win.webContents);
+    setTimeout(() => {
+      if (!aboutVerified && win && !win.isDestroyed()) failIntegrity('renderer did not verify about');
+    }, 10000);
+  });
+  win.webContents.on('did-fail-load', (e, code, desc) => {
+    bootLog('did-fail-load ' + code + ' ' + desc);
+    escalateGpu('did-fail-load');
+  });
+  // 30 秒还没画出界面：多半是渲染进程/合成器在这个环境起不来，降级重启
+  setTimeout(() => {
+    if (firstPaintOk || !win || win.isDestroyed()) return;
+    bootLog('窗口 30 秒未完成首屏，尝试降级');
+    escalateGpu('no-first-paint');
+  }, 30000);
+  win.loadFile(INDEX_FILE);
+  if (SMOKE) {
+    win.webContents.on('console-message', (e, level, message) => {
+      console.log('[renderer:' + level + '] ' + message);
+    });
+  }
+  win.on('minimize', () => {
+    if (focusKey) lastFocusKey = focusKey;
+    setFocus('');
+  });
+  win.on('restore', () => { if (lastFocusKey) setFocus(lastFocusKey); });
+  win.on('focus', () => { if (!focusKey && lastFocusKey) setFocus(lastFocusKey); });
+  win.on('closed', () => {
+    win = null;
+    if (!quitting) app.quit();
+  });
+}
+
+function createPetWindow() {
+  if (petWin) {
+    if (!petWin.isVisible()) petWin.show();
+    return;
+  }
+  const cfg = loadConfig();
+  const area = screen.getPrimaryDisplay().workArea;
+  const size = clamp(cfg.petSize || 1, 0.7, 1.5);
+  const width = Math.round(PET_BASE.w * size);
+  const height = Math.round(PET_BASE.h * size);
+  const saved = cfg.petPos || {};
+  const x = Number.isFinite(saved.x) ? saved.x : area.x + area.width - width - 24;
+  const y = Number.isFinite(saved.y) ? saved.y : area.y + area.height - height - 24;
+  petWin = new BrowserWindow({
+    width, height, x, y,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    fullscreenable: false,
+    title: APP_NAME,
+    webPreferences: {
+      preload: path.join(here, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  petWin.setAlwaysOnTop(true, 'floating');
+  petWin.setOpacity(clamp(cfg.petOpacity || 1, 0.3, 1));
+  lockNavigation(petWin.webContents);
+  petWin.loadFile(PET_FILE, { query: { s: String(size) } });
+  petWin.webContents.on('did-finish-load', () => {
+    lockZoom(petWin.webContents);
+    try { petWin.webContents.setZoomFactor(1); } catch (e) {}
+    applyPetStyle();
+    pushPet();
+  });
+  const createdAt = Date.now();
+  let moveTimer = null;
+  let dragTimer = null;
+  petWin.on('move', () => {
+    if (Date.now() - createdAt > 800) {
+      sendPet('pet:dragging', { active: true });
+      clearTimeout(dragTimer);
+      dragTimer = setTimeout(() => sendPet('pet:dragging', { active: false }), 450);
+    }
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => {
+      if (!petWin) return;
+      const [px, py] = petWin.getPosition();
+      saveConfig({ petPos: { x: px, y: py } });
+    }, 600);
+  });
+  petWin.on('closed', () => { petWin = null; });
+}
+
+function applyPetStyle() {
+  if (!petWin || petWin.isDestroyed()) return;
+  const cfg = loadConfig();
+  const size = clamp(cfg.petSize || 1, 0.7, 1.5);
+  const opacity = clamp(cfg.petOpacity || 1, 0.3, 1);
+  const width = Math.round(PET_BASE.w * size);
+  const height = Math.round(PET_BASE.h * size);
+  const b = petWin.getBounds();
+  petWin.setOpacity(opacity);
+  try { petWin.webContents.setZoomFactor(1); } catch (e) {}
+  petWin.setBounds({ x: b.x + (b.width - width), y: b.y + (b.height - height), width, height });
+  sendPet('pet:style', { size, opacity });
+}
+
+function platformEntries() {
+  const cfg = loadConfig();
+  return platformKeys(cfg).map((key) => ({
+    key,
+    label: siteLabel(key),
+    origin: siteOrigin(key),
+    host: siteHost(siteOrigin(key)),
+    accounts: accountsOf(cfg, key).map((acc) => {
+      const runKey = runKeyOf(key, acc);
+      const r = runs.get(runKey);
+      const st = statusCache.get(runKey);
+      return {
+        id: acc.id,
+        runKey,
+        username: acc.username || '',
+        remark: acc.remark || '',
+        hasPassword: hasAccountPassword(acc),
+        passLocked: lockedKeys.has(runKey),
+        phase: (r && r.phase) || 'idle',
+        reason: (r && r.reason) || '',
+        status: (st && st.obj) || null,
+        active: activeRun(runKey),
+      };
+    }),
+  }));
+}
+
+function registerIpc() {
+  // 所有 IPC 只接受应用自己的两个本地页面，防止外部页面拿到 preload 桥
+  const register = ipcMain.handle.bind(ipcMain);
+  const ipcHandle = (channel, fn) => register(channel, (e, ...args) => {
+    if (!trustedSender(e)) { bootLog('ipc denied ' + channel); return { ok: false, error: 'forbidden' }; }
+    return fn(e, ...args);
+  });
+  ipcHandle('config:get', () => {
+    const cfg = loadConfig();
+    return {
+      version: app.getVersion(),
+      pet: cfg.pet !== false,
+      petSize: cfg.petSize,
+      petOpacity: cfg.petOpacity,
+      hideWindow: cfg.hideWindow !== false,
+      browser: cfg.browser || 'auto',
+      script: cfg.script,
+      ocrAuto: cfg.ocrAuto !== false,
+      platforms: platformEntries(),
+      ocr: ocrForRenderer(),
+    };
+  });
+
+  ipcHandle('ocr:restart', async () => {
+    const r = await startOcr(true);
+    return Object.assign({ ok: !!r.ok }, ocrForRenderer());
+  });
+
+  ipcHandle('account:save', (e, p) => {
+    const platform = String((p && p.platform) || '');
+    if (!platform) return { ok: false, error: '缺少平台' };
+    if (!validPlatform(platform)) return { ok: false, error: '不支持的平台' };
+    const cfg = loadConfig();
+    const list = accountsOf(cfg, platform).slice();
+    const username = String((p && p.username) || '').trim();
+    if (!username) return { ok: false, error: '请填写学号' };
+    const password = p && p.password ? String(p.password) : '';
+    let acc = null;
+    if (p && p.id) {
+      acc = list.find((a) => a.id === p.id) || null;
+      if (!acc) return { ok: false, error: '账号不存在' };
+    } else {
+      if (!password) return { ok: false, error: '请填写密码' };
+      const id = newAccountId();
+      acc = { id, profile: previewKey(platform + '__' + id), username, remark: '', createdAt: new Date().toISOString() };
+    }
+    const dup = list.find((a) => a !== acc && String(a.username || '').trim().toLowerCase() === username.toLowerCase());
+    if (dup) return { ok: false, error: '该平台已有这个学号，不能重复添加' };
+    if (!list.includes(acc)) list.push(acc);
+    acc.username = username;
+    acc.remark = String((p && p.remark) || '').trim().slice(0, 30);
+    if (password) {
+      if (safeStorage.isEncryptionAvailable()) {
+        acc.passwordEnc = safeStorage.encryptString(password).toString('base64');
+        delete acc.passwordPlain;
+      } else {
+        acc.passwordPlain = password;
+      }
+    }
+    cfg.accounts[platform] = list;
+    saveConfig({ accounts: cfg.accounts });
+    const runKey = runKeyOf(platform, acc);
+    lockedKeys.delete(runKey);
+    runOf(runKey, { platform, accountId: acc.id, label: acc.remark || acc.username, username: acc.username });
+    runOf(runKey).reason = '';
+    log('账号配置已保存（' + platform + ' · ' + acc.username + '）');
+    return { ok: true, id: acc.id, runKey, hasPassword: hasAccountPassword(acc) };
+  });
+
+  ipcHandle('account:delete', (e, p) => {
+    const platform = String((p && p.platform) || '');
+    const id = String((p && p.id) || '');
+    if (!platform || !id) return { ok: false, error: '参数不完整' };
+    const cfg = loadConfig();
+    const acc = accountOf(cfg, platform, id);
+    if (!acc) return { ok: false, error: '账号不存在' };
+    const runKey = runKeyOf(platform, acc);
+    const rr = runs.get(runKey);
+    if (activeRun(runKey) || (rr && ACTIVE_PHASES.includes(rr.phase) && !rr.stopping)) {
+      return { ok: false, error: '账号正在运行，请先停止' };
+    }
+    const list = accountsOf(cfg, platform).filter((a) => a.id !== id);
+    cfg.accounts[platform] = list;
+    saveConfig({ accounts: cfg.accounts });
+    runs.delete(runKey);
+    statusCache.delete(runKey);
+    windowShown.delete(runKey);
+    lastFrameAt.delete(runKey);
+    lastFilePreview.delete(runKey);
+    log('账号已删除（' + platform + ' · ' + acc.username + '）');
+    return { ok: true };
+  });
+
+  ipcHandle('prefs:set', (e, p) => {
+    const before = loadConfig();
+    const patch = {};
+    if (p && typeof p === 'object') {
+      if ('hideWindow' in p) patch.hideWindow = !!p.hideWindow;
+      if ('browser' in p) patch.browser = ['auto', 'chrome', 'msedge'].includes(p.browser) ? p.browser : 'auto';
+      if ('petSize' in p) patch.petSize = clamp(p.petSize, 0.7, 1.5);
+      if ('petOpacity' in p) patch.petOpacity = clamp(p.petOpacity, 0.3, 1);
+      if ('ocrAuto' in p) patch.ocrAuto = !!p.ocrAuto;
+      if (p.script && typeof p.script === 'object') {
+        patch.script = {
+          autoPlay: p.script.autoPlay !== false,
+          autoNext: p.script.autoNext !== false,
+          muted: p.script.muted !== false,
+        };
+      }
+    }
+    const cfg = saveConfig(patch);
+    if ('petSize' in patch || 'petOpacity' in patch) applyPetStyle();
+    // 隐身开关改了：正在跑的账号立刻跟着隐藏/显示，不用等下次启动
+    if ('hideWindow' in patch) {
+      for (const runKey of runs.keys()) {
+        if (!runs.get(runKey) || !(runs.get(runKey).engine || runs.get(runKey).loginProc)) continue;
+        if (cfg.hideWindow) { cloakHide(runKey); windowShown.delete(runKey); }
+        else if (cloak) cloak.show(runKey).catch(() => {});
+      }
+    }
+    if ('ocrAuto' in patch) {
+      if (!cfg.ocrAuto) stopOcr();
+      else if (before.ocrAuto === false) startOcr();
+    }
+    return {
+      ok: true,
+      hideWindow: cfg.hideWindow !== false,
+      browser: cfg.browser,
+      petSize: cfg.petSize,
+      petOpacity: cfg.petOpacity,
+      script: cfg.script,
+      ocrAuto: cfg.ocrAuto !== false,
+      ocr: ocrForRenderer(),
+    };
+  });
+
+  ipcHandle('flow:start', (e, p) => startFlow(p));
+  ipcHandle('flow:stop', (e, p) => stopFlow(p));
+
+  // 显示/隐藏浏览器原生窗口：由主进程唯一持有的隐身守护执行（所有账号共用一个 PowerShell）
+  ipcHandle('window:toggle', async (e, p) => {
+    const runKey = String((p && p.run) || '');
+    const r = runs.get(runKey);
+    if (!r || !(r.engine || r.loginProc)) return { ok: false, error: '账号未在运行', visible: windowShown.has(runKey) };
+    const c = cloakOf();
+    if (!c) return { ok: false, error: '仅支持 Windows', visible: false };
+    const show = !windowShown.has(runKey);
+    let res = null;
+    try { res = show ? await c.show(runKey) : await c.hide(runKey); } catch (err) { res = null; }
+    const ok = !!(res && res.ok);
+    if (ok) {
+      if (show) windowShown.add(runKey);
+      else windowShown.delete(runKey);
+    }
+    return { ok, visible: windowShown.has(runKey), reason: ok ? '' : (res && res.reason) || 'window-not-found' };
+  });
+
+  ipcMain.on('app:input', (e, p) => {
+    if (!trustedSender(e)) return;
+    if (!p || !p.run) return;
+    const r = runs.get(p.run);
+    const proc = r && (r.engine || r.loginProc);
+    if (!proc || !proc.stdin || !proc.stdin.writable) return;
+    try { proc.stdin.write('@@in ' + JSON.stringify(p.ev || {}) + '\n'); } catch (err) {}
+  });
+
+  ipcMain.on('preview:focus', (e, key) => {
+    if (!trustedSender(e)) return;
+    setFocus(String(key || ''));
+  });
+
+  ipcHandle('about:verify', (e, p) => {
+    const text = normalizeAboutLines(p && p.lines);
+    if (text !== ABOUT_TEXT || !(p && p.images)) {
+      failIntegrity('renderer about mismatch');
+      return { ok: false, error: 'integrity' };
+    }
+    aboutVerified = true;
+    return { ok: true };
+  });
+
+  ipcHandle('pet:state', () => ({ status: petSummary() }));
+
+  ipcHandle('pet:toggle', () => {
+    const visible = !!(petWin && petWin.isVisible());
+    if (visible) petWin.hide();
+    else createPetWindow();
+    saveConfig({ pet: !visible });
+    return { visible: !visible };
+  });
+}
+
+// 退出分两段：先写停止标记让引擎自己收尾（存登录态、关浏览器），最多等 10 秒；
+// 超时才强杀进程树。等待期间用户再点关闭不能直接退，否则子进程会变成孤儿继续跑。
+let hardExit = false;
+function onBeforeQuit(e) {
+  if (hardExit) return;
+  e.preventDefault();
+  if (quitting) return;
+  const keys = activeKeys();
+  if (!keys.length) { hardExit = true; app.quit(); return; }
+  quitting = true;
+  log('正在关闭浏览器进程…');
+  for (const key of keys) {
+    try { fs.writeFileSync(stopFlagFor(key), '1'); } catch (err) {}
+  }
+  let waited = 0;
+  const timer = setInterval(() => {
+    waited += 500;
+    if (!activeKeys().length || waited >= 10000) {
+      clearInterval(timer);
+      for (const key of activeKeys()) {
+        const r = runs.get(key);
+        if (r.engine) killTree(r.engine.pid);
+        if (r.loginProc) killTree(r.loginProc.pid);
+      }
+      hardExit = true;
+      setTimeout(() => app.quit(), 400);
+    }
+  }, 500);
+}
+
+function runSmoke() {
+  console.log('[smoke] ready');
+  const dataDir = path.join(dataHome, 'logs');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const js = (code) => win.webContents.executeJavaScript(code);
+  async function waitFor(code, timeout = 10000) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      try { if (await js(code)) return true; } catch (e) {}
+      await sleep(200);
+    }
+    return false;
+  }
+  async function shot(name, target = win) {
+    for (let i = 0; i < 5; i++) {
+      try {
+        if (target === win) { win.moveTop(); win.focus(); }
+        target.webContents.invalidate();
+        await sleep(350);
+        const img = await target.webContents.capturePage();
+        fs.writeFileSync(path.join(dataDir, name), img.toPNG());
+        return true;
+      } catch (e) {
+        await sleep(400);
+      }
+    }
+    console.log('[smoke] shot failed ' + name);
+    return false;
+  }
+  const measure = `(() => {
+    const all = Array.from(document.querySelectorAll('body *'));
+    const fonts = all.map((el) => parseFloat(getComputedStyle(el).fontSize)).filter((v) => v > 0);
+    return {
+      innerWidth, innerHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      scrollHeight: document.documentElement.scrollHeight,
+      minFont: Math.min.apply(null, fonts),
+    };
+  })()`;
+
+  setTimeout(async () => {
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      win.show();
+      win.moveTop();
+      win.focus();
+      const ocr = await startOcr();
+      console.log('[smoke] ocr ' + JSON.stringify({ ok: !!ocr.ok, base: ocrState.base, state: ocrState.state, reason: ocrState.reason, owned: ocrState.owned }));
+      await waitFor(`document.querySelectorAll('.platform-card').length >= 3`);
+      await js(`window.cdas.saveAccount({ platform: 'duxingkej', username: 'duxing', remark: '主号', password: 'demo-pass' })`);
+      await js(`window.cdas.saveAccount({ platform: 'duxingkej', username: 'duxing2', remark: '小号', password: 'demo-pass' })`);
+      await js(`window.cdas.saveAccount({ platform: 'chaoxiankeji', username: 'cx001', remark: '', password: 'demo-pass' })`);
+      win.webContents.reload();
+      await waitFor(`document.querySelectorAll('.platform-card').length >= 3`);
+      await sleep(400);
+      const cfg = await js(`window.cdas.getConfig()`);
+      console.log('[smoke] platforms ' + JSON.stringify(cfg.platforms.map((p) => ({
+        key: p.key,
+        accounts: p.accounts.map((a) => ({ user: a.username, remark: a.remark, hasPass: a.hasPassword })),
+      }))));
+      await shot('smoke-ui.png');
+
+      const dux = cfg.platforms.find((p) => p.key === 'duxingkej');
+      const cx = cfg.platforms.find((p) => p.key === 'chaoxiankeji');
+      const accA = dux && dux.accounts[0];
+      const accB = cx && cx.accounts[0];
+      if (!accA || !accB) throw new Error('smoke account missing');
+      const runA = accA.runKey;
+      const runB = accB.runKey;
+
+      // 两个平台各一个账号：验证多账号独立进度、独立状态
+      const now = new Date().toISOString();
+      const stA = { updatedAt: now, state: 'playing', course: { title: '大学生国家安全教育', progress: 42 }, node: { index: 3, total: 62, nodeTitle: '2.3 总体国家安全观的基本特点', currentTime: 128, duration: 523, next: {} } };
+      const stB = { updatedAt: now, state: 'playing', course: { title: '形势与政策', progress: 12 }, node: { index: 1, total: 40, nodeTitle: '1.1 课程导学', currentTime: 35, duration: 600, next: {} } };
+      runs.set(runA, Object.assign(runOf(runA, { platform: 'duxingkej', accountId: accA.id, label: '主号', username: 'duxing' }), { phase: 'running', startedAt: Date.now() - 60000 }));
+      runs.set(runB, Object.assign(runOf(runB, { platform: 'chaoxiankeji', accountId: accB.id, label: 'cx001', username: 'cx001' }), { phase: 'running', startedAt: Date.now() - 60000 }));
+      statusCache.set(runA, { raw: JSON.stringify(stA), obj: stA });
+      statusCache.set(runB, { raw: JSON.stringify(stB), obj: stB });
+      send('app:status', { key: runA, data: stA });
+      send('app:status', { key: runB, data: stB });
+      send('app:phase', { key: runA, platform: 'duxingkej', accountId: accA.id, phase: 'running' });
+      send('app:phase', { key: runB, platform: 'chaoxiankeji', accountId: accB.id, phase: 'running' });
+      const accC = dux.accounts[1] || null;
+      const runC = accC ? accC.runKey : '';
+      if (accC) {
+        const stC = { updatedAt: now, state: 'playing', course: { title: '大学生国家安全教育', progress: 38 }, node: { index: 12, total: 62, nodeTitle: '3.2 重点领域国家安全', currentTime: 64, duration: 481, next: {} } };
+        runs.set(runC, Object.assign(runOf(runC, { platform: 'duxingkej', accountId: accC.id, label: '小号', username: 'duxing2' }), { phase: 'running', startedAt: Date.now() - 30000 }));
+        statusCache.set(runC, { raw: JSON.stringify(stC), obj: stC });
+        send('app:status', { key: runC, data: stC });
+        send('app:phase', { key: runC, platform: 'duxingkej', accountId: accC.id, phase: 'running' });
+      }
+      pushPet();
+
+      const demo = path.join(root, '.userdata', 'smoke-fixture.jpg');
+      const pushDemoFrame = () => {
+        if (!fs.existsSync(demo)) return;
+        // 走生产链路：Uint8Array → 渲染层 Blob → createImageBitmap → canvas
+        send('app:frame', { key: runA, w: 1280, h: 800, bytes: fs.readFileSync(demo), at: Date.now() });
+      };
+      await js(`document.querySelector('.account-row[data-run="${runA}"]').click()`);
+      await sleep(150);
+      pushDemoFrame();
+      await sleep(700);
+      console.log('[smoke] ui ' + JSON.stringify(await js(`(() => ({
+        current: (document.querySelector('.account-row[aria-current="true"]') || {}).dataset?.run || null,
+        chip: document.getElementById('preview-chip').textContent,
+        imgHidden: document.getElementById('frame').hidden,
+        rowBars: document.querySelectorAll('.account-row .account-bar i').length,
+        loadedAt: window.__uiLoadedAt,
+      }))()`)));
+      await shot('smoke-ui-preview.png');
+      if (accC) {
+        const qv = await js(`(() => {
+          const r = document.querySelector('.account-row[data-run="${runC}"]');
+          return { state: r && r.querySelector('.account-state').textContent, btn: r && r.querySelector('.mini').textContent, pct: r && r.querySelector('[data-role="pct"]').textContent };
+        })()`);
+        console.log('[smoke] parallel ' + JSON.stringify(qv));
+      }
+      console.log('[smoke] preview pushed');
+
+      // 输入链路：预览上的真实指针/键盘事件 → renderer → main → 引擎 stdin（用临时子进程回显验证）
+      const echoPath = path.join(dataDir, 'input-echo.txt');
+      try { fs.rmSync(echoPath, { force: true }); } catch (e) {}
+      const echo = spawn(process.execPath, ['-e', [
+        `const fs=require('fs');`,
+        `process.stdin.setEncoding('utf8');`,
+        `let all='';`,
+        `process.stdin.on('data',(d)=>{all+=d;});`,
+        `setTimeout(()=>{fs.writeFileSync(${JSON.stringify(echoPath)},all);process.exit(0);},1800);`,
+      ].join('')], { cwd: root, env: childEnv(), windowsHide: true });
+      wireChild(echo, runA);
+      runOf(runA).engine = echo;
+      await js(`window.cdas.input({ run: ${JSON.stringify(runA)}, ev: { type: 'click', x: 0.4, y: 0.5 } })`);
+      await js(`(() => {
+        const img = document.getElementById('frame');
+        const r = img.getBoundingClientRect();
+        const cx = r.left + r.width * 0.4, cy = r.top + r.height * 0.5;
+        const opt = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, pointerId: 1, button: 0, isPrimary: true };
+        img.dispatchEvent(new PointerEvent('pointerdown', opt));
+        img.dispatchEvent(new PointerEvent('pointermove', Object.assign({}, opt, { clientX: cx + 12 })));
+        img.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, opt, { clientX: cx + 12 })));
+        img.dispatchEvent(new WheelEvent('wheel', Object.assign({}, opt, { deltaY: 160 })));
+        const ta = document.getElementById('stage-input');
+        ta.focus();
+        ta.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'a', code: 'KeyA' }));
+        ta.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+        ta.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '验证码' }));
+      })()`);
+      await sleep(2300);
+      const echoed = fs.existsSync(echoPath) ? fs.readFileSync(echoPath, 'utf8') : '';
+      const types = echoed.split('\n').filter((l) => l.startsWith('@@in ')).map((l) => { try { const m = JSON.parse(l.slice(5)); return m.type + (m.text ? ':' + m.text : ''); } catch (e) { return '?'; } });
+      console.log('[smoke] input ' + JSON.stringify({ types }));
+      runOf(runA).engine = null;
+      try { echo.kill(); } catch (e) {}
+      await shot('smoke-ui-input.png');
+
+      console.log('[smoke] metrics ' + JSON.stringify(await js(measure)));
+
+      // 账号抽屉
+      await js(`document.querySelector('.account-row[data-run="${runA}"] [data-act="edit"]').click()`);
+      await sleep(500);
+      await shot('smoke-ui-drawer.png');
+      console.log('[smoke] drawer ' + JSON.stringify(await js(`(() => {
+        const c = document.getElementById('d-ocr');
+        return { ocr: c.textContent, tone: c.dataset.tone };
+      })()`)));
+      await js(`document.getElementById('drawer-close').click()`);
+      await sleep(300);
+
+      // 设置面板
+      await js(`document.getElementById('pet-style').click()`);
+      await sleep(320);
+      console.log('[smoke] settings ' + JSON.stringify(await js(`(() => {
+        const box = document.getElementById('style-pop');
+        const b = box.getBoundingClientRect();
+        return {
+          open: !box.hidden,
+          scrim: !document.getElementById('settings-scrim').hidden,
+          box: { w: Math.round(b.width), h: Math.round(b.height) },
+          rows: document.querySelectorAll('.opt-row').length,
+          qr: document.querySelectorAll('#about-card .tip img').length,
+        };
+      })()`)));
+      await shot('smoke-ui-style.png');
+      // 点整行能不能切开关（label 包裹），切完还原
+      console.log('[smoke] row-toggle ' + JSON.stringify(await js(`(() => {
+        const input = document.getElementById('script-muted');
+        const row = input.closest('.opt-row');
+        const before = input.checked;
+        row.querySelector('.opt-name').click();
+        const after = input.checked;
+        row.querySelector('.opt-name').click();
+        return { before, after, restored: input.checked === before };
+      })()`)));
+      await js(`Array.from(document.querySelectorAll('#browser-seg .seg-btn')).find((b) => b.dataset.value === 'msedge').click()`);
+      await sleep(400);
+      const seg = await js(`(async () => {
+        const c = await window.cdas.getConfig();
+        return { browser: c.browser, on: (document.querySelector('#browser-seg .is-on') || {}).dataset?.value };
+      })()`);
+      console.log('[smoke] browser-seg ' + JSON.stringify(seg));
+      await js(`document.getElementById('style-reset').click()`);
+      await sleep(500);
+      console.log('[smoke] reset ' + JSON.stringify(await js(`({
+        size: document.getElementById('style-size').value,
+        opacity: document.getElementById('style-opacity').value,
+        browser: (document.querySelector('#browser-seg .is-on') || {}).dataset?.value,
+      })`)));
+      await js(`document.getElementById('style-close').click()`);
+      await sleep(200);
+
+      // 放大
+      await js(`document.getElementById('expand').click()`);
+      await sleep(400);
+      await shot('smoke-ui-zoom.png');
+      await js(`document.getElementById('expand-close').click()`);
+      console.log('[smoke] zoom ok');
+
+      win.setSize(920, 680);
+      await sleep(600);
+      console.log('[smoke] narrow ' + JSON.stringify(await js(measure)));
+      await shot('smoke-ui-narrow.png');
+
+      if (petWin) {
+        const petMetrics = await petWin.webContents.executeJavaScript(`(() => {
+          const r = (sel) => { const el = document.querySelector(sel); if (!el) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) }; };
+          return {
+            iw: innerWidth, ih: innerHeight,
+            bubble: r('.bubble'),
+            rows: document.querySelectorAll('.acc-row').length,
+            stage: r('.stage'),
+            svg: r('svg'),
+          };
+        })()`);
+        console.log('[smoke] pet ' + JSON.stringify(petMetrics));
+        await shot('smoke-pet.png', petWin);
+        const poke = await petWin.webContents.executeJavaScript(`(() => { const b = document.getElementById('poke').getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }; })()`);
+        petWin.webContents.sendInputEvent({ type: 'mouseDown', x: poke.x, y: poke.y, button: 'left', clickCount: 1 });
+        petWin.webContents.sendInputEvent({ type: 'mouseUp', x: poke.x, y: poke.y, button: 'left', clickCount: 1 });
+        await sleep(450);
+        await shot('smoke-pet-poke.png', petWin);
+
+        await js(`window.cdas.prefsSet({ petSize: 1.2, petOpacity: 0.9 })`);
+        await sleep(600);
+        const style = await js(`window.cdas.getConfig()`);
+        const bounds = petWin.getBounds();
+        console.log('[smoke] pet-style ' + JSON.stringify({ size: style.petSize, opacity: style.petOpacity, bounds, zoom: petWin.webContents.getZoomFactor() }));
+        await shot('smoke-pet-large.png', petWin);
+      }
+      const sp = await js(`window.cdas.prefsSet({ script: { autoPlay: false, autoNext: false, muted: false } })`);
+      console.log('[smoke] script-prefs ' + JSON.stringify(sp.script));
+      await js(`window.cdas.prefsSet({ script: { autoPlay: true, autoNext: true, muted: true } })`);
+      const ocrOff = await js(`window.cdas.prefsSet({ ocrAuto: false })`);
+      console.log('[smoke] ocr-off ' + JSON.stringify({ auto: ocrOff.ocrAuto, state: ocrOff.ocr && ocrOff.ocr.state }));
+      console.log('[smoke] screenshots saved');
+    } catch (e) {
+      console.log('[smoke] failed: ' + e.message);
+    }
+    closing = true;
+    app.quit();
+  }, 2000);
+}
+
+process.on('uncaughtException', (e) => bootLog('uncaught ' + (e && e.stack || e)));
+process.on('unhandledRejection', (e) => bootLog('rejection ' + (e && e.stack || e)));
+
+// 单实例锁：GPU 降级重启时上一个实例可能还没退干净，带 --gpu-retry 的新实例等它释放锁再抢
+function acquireLock() {
+  if (app.requestSingleInstanceLock()) return true;
+  if (!process.argv.some((a) => a === '--gpu-retry')) return false;
+  const sab = new Int32Array(new SharedArrayBuffer(4));
+  const end = Date.now() + 8000;
+  while (Date.now() < end) {
+    try { Atomics.wait(sab, 0, 0, 200); } catch (e) { break; }
+    if (app.requestSingleInstanceLock()) return true;
+  }
+  return false;
+}
+const gotLock = PROBE || acquireLock();
+bootLog('lock=' + gotLock);
+if (PROBE) {
+  // 探针子进程只等 runVaultProbe 解完退出：不建窗口、不起轮询和 OCR
+} else if (!gotLock) {
+  bootLog('quit: no lock');
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+
+  app.on('before-quit', onBeforeQuit);
+  // OCR 服务只关自己拉起的；外部启动的服务不碰（pythonw 还会靠 stdin 关闭/父进程监视自行退出）
+  app.on('will-quit', () => {
+    // 兜底：万一还有没退干净的引擎/登录进程，连同它拉起的 Chrome 一起收掉
+    for (const r of runs.values()) {
+      if (r.engine) { try { killTree(r.engine.pid); } catch (e) {} }
+      if (r.loginProc) { try { killTree(r.loginProc.pid); } catch (e) {} }
+    }
+    if (ocrState.owned && ocrState.pid) killPid(ocrState.pid);
+    if (cloak) cloak.stop();
+  });
+  app.on('window-all-closed', () => { if (!closing) app.quit(); });
+
+  app.whenReady().then(async () => {
+    startedAt = Date.now();
+    bootLog('ready dataHome=' + dataHome + ' userData=' + app.getPath('userData'));
+    // 记录真实 GPU 状态：以后用户反馈"卡/黑屏"时，这里能直接看出是硬件加速失效还是别的
+    try {
+      const f = app.getGPUFeatureStatus() || {};
+      bootLog('gpu features ' + JSON.stringify(f));
+      if (f.gpu_compositing && !/enabled/i.test(f.gpu_compositing)) bootLog('gpu compositing 未启用：' + f.gpu_compositing);
+    } catch (e) { bootLog('gpu features fail ' + (e && e.message)); }
+    fs.mkdirSync(path.join(dataHome, 'logs'), { recursive: true });
+    await startHub();
+    // OCR 鉴权 token：外部指定的服务（CDCAS_OCR）不归我们管；自己拉起的服务必须带 token
+    if (String(process.env.CDCAS_OCR || '').trim()) delete process.env.CDCAS_OCR_TOKEN;
+    else process.env.CDCAS_OCR_TOKEN = OCR_TOKEN;
+    const aboutBad = verifyAboutAssets() || verifyAboutHtml();
+    if (aboutBad) { failIntegrity(aboutBad); return; }
+    cleanupOldLogs();
+    if (SMOKE) {
+      try { fs.rmSync(path.join(dataHome, 'config.json'), { force: true }); } catch (e) {}
+      try {
+        for (const f of fs.readdirSync(path.join(dataHome, 'logs'))) {
+          if (/^(status-|preview-|stop-)/.test(f)) fs.rmSync(path.join(dataHome, 'logs', f), { force: true });
+        }
+      } catch (e) {}
+    }
+    registerIpc();
+    createWindow();
+    if (SMOKE || loadConfig().pet !== false) createPetWindow();
+    setInterval(pollStatus, 1000);
+    setInterval(pollPreview, 1000);
+    if (SMOKE) { runSmoke(); return; }
+    // 打开软件就把 OCR 拉起来，并自检账号密码能否解开（解不开的用旧密钥自动恢复）
+    selfCheckVault().catch((e) => bootLog('vault check fail ' + (e && e.message || e)));
+    if (loadConfig().ocrAuto !== false) startOcr();
+    else setOcrState({ state: 'off', base: '', reason: 'disabled' });
+  });
+
+  app.on('activate', () => { if (!win) createWindow(); });
+}

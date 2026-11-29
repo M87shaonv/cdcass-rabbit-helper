@@ -1,0 +1,76 @@
+{
+  "name": "xiaotu-helper",
+  "version": "0.4.2",
+  "private": true,
+  "type": "module",
+  "main": "app/main.mjs",
+  "description": "小兔助手 — 课程平台桌面助手（Electron + Playwright）",
+  "author": "小兔助手",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "app": "node scripts/app-dev.mjs",
+    "smoke": "node scripts/app-dev.mjs --smoke",
+    "login": "node engine/login.mjs duxingkej",
+    "run": "node engine/run-course.mjs duxingkej",
+    "probe": "node scripts/diagnostics/probe.mjs duxingkej",
+    "probe:login": "node scripts/diagnostics/probe.mjs duxingkej --login",
+    "icon": "electron scripts/make-icon.mjs",
+    "ocr:prepare": "node scripts/prepare-ocr.mjs",
+    "dist": "node scripts/clean-dist.mjs && node scripts/prepare-ocr.mjs && electron-builder --win zip && node scripts/verify-dist.mjs",
+    "dist:verify": "node scripts/verify-dist.mjs --extract",
+    "bench": "node scripts/diagnostics/preview-bench.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.65.1"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.65.1"
+  },
+  "build": {
+    "appId": "com.xiaotu.helper",
+    "productName": "小兔助手",
+    "asar": false,
+    "npmRebuild": false,
+    "compression": "maximum",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "app/**/*",
+      "engine/**/*",
+      "page/**/*",
+      "package.json",
+      "LICENSE"
+    ],
+    "afterPack": "scripts/after-pack.cjs",
+    "extraResources": [
+      {
+        "from": "build/ocr-runtime.zip",
+        "to": "ocr-runtime.zip"
+      },
+      {
+        "from": "build/ocr-runtime.version",
+        "to": "ocr-runtime.version"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "executableName": "小兔助手",
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "artifactName": "小兔助手-${version}-win.${ext}"
+  }
+}

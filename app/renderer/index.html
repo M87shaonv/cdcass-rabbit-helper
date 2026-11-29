@@ -1,0 +1,1184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'">
+<title>小兔助手</title>
+<link rel="stylesheet" href="index.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <path d="M8.2 9.4 C6.6 6.6 6.7 3.7 8.1 2.7 C9.3 1.8 10.4 3.4 10.8 5.5 L 11.2 9.2 Z" fill="#fffdfa" stroke="#a63d6b" stroke-width=".8" stroke-linejoin="round"/>
+          <path d="M15.8 9.4 C17.4 6.6 17.3 3.7 15.9 2.7 C14.7 1.8 13.6 3.4 13.2 5.5 L 12.8 9.2 Z" fill="#fffdfa" stroke="#a63d6b" stroke-width=".8" stroke-linejoin="round"/>
+          <path d="M8.9 8.1 C8.2 6.2 8.3 4.4 8.9 3.9 C9.4 3.5 9.7 4.6 9.9 5.9 L 10.1 8 Z" fill="#f9a8d4"/>
+          <path d="M15.1 8.1 C15.8 6.2 15.7 4.4 15.1 3.9 C14.6 3.5 14.3 4.6 14.1 5.9 L 13.9 8 Z" fill="#f9a8d4"/>
+          <path d="M12 8.2 C15.9 8.2 18.5 10.7 18.5 14.2 C18.5 17.7 15.8 20.2 12 20.2 C8.2 20.2 5.5 17.7 5.5 14.2 C5.5 10.7 8.1 8.2 12 8.2 Z" fill="#fffdfa" stroke="#a63d6b" stroke-width=".8" stroke-linejoin="round"/>
+          <ellipse cx="8.2" cy="15.9" rx="1.05" ry=".62" fill="#f9a8d4" opacity=".9"/>
+          <ellipse cx="15.8" cy="15.9" rx="1.05" ry=".62" fill="#f9a8d4" opacity=".9"/>
+          <circle cx="9.7" cy="14" r=".95" fill="#4a2b3a"/>
+          <circle cx="14.3" cy="14" r=".95" fill="#4a2b3a"/>
+          <path d="M11.5 15.4 Q12 15 12.5 15.4 Q12.2 16 12 16.25 Q11.8 16 11.5 15.4 Z" fill="#f47abd"/>
+          <path d="M12 16.25 V 16.9 M12 16.9 Q11.3 17.5 10.7 17 M12 16.9 Q12.7 17.5 13.3 17" stroke="#4a2b3a" stroke-width=".6" stroke-linecap="round" fill="none"/>
+        </svg>
+      </span>
+      <h1>小兔助手</h1>
+    </div>
+    <span class="top-meta" id="top-meta"></span>
+    <span class="spacer"></span>
+    <button class="icon-btn" id="pet-style" type="button" aria-label="设置" title="设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="style-pop">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <section class="preview" aria-label="平台窗口">
+      <div class="preview-head">
+        <h2 id="preview-title">预览</h2>
+        <span class="chip" id="preview-chip" data-tone="neutral" role="status">未开始</span>
+        <span class="spacer"></span>
+        <button class="icon-btn" id="expand" type="button" aria-label="放大窗口" aria-expanded="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6"/></svg>
+        </button>
+      </div>
+      <div class="preview-body">
+        <div class="stage" id="stage" tabindex="0" aria-label="平台窗口，可直接点击、滚动、输入">
+          <canvas id="frame" width="1280" height="800" aria-label="平台窗口" hidden></canvas>
+          <textarea id="stage-input" class="stage-input" tabindex="-1" aria-hidden="true" aria-label="预览输入" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+          <div class="stage-empty" id="stage-empty">
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="15" rx="3"/><path d="M3 9h18"/><circle cx="6.2" cy="6.5" r=".55" fill="currentColor" stroke="none"/><circle cx="8.6" cy="6.5" r=".55" fill="currentColor" stroke="none"/></svg>
+            <p id="empty-text">还没有画面</p>
+            <button class="btn-sm primary" id="empty-action" type="button">添加账号</button>
+          </div>
+        </div>
+      </div>
+      <div class="preview-foot">
+        <span id="preview-host"></span>
+        <span id="preview-hint" hidden>可直接点击 · 滚动 · 输入</span>
+        <span class="spacer"></span>
+        <button class="window-link" id="window-toggle" type="button" hidden>显示窗口</button>
+        <span id="preview-time"></span>
+      </div>
+    </section>
+
+    <section class="platforms" aria-label="平台列表">
+      <div class="platforms-head">
+        <h2>平台</h2>
+      </div>
+      <div class="platform-list" id="platforms"></div>
+    </section>
+  </main>
+</div>
+
+<div class="settings-layer" id="settings-layer" hidden>
+<div class="settings-scrim" id="settings-scrim"></div>
+<div class="settings" id="style-pop" role="dialog" aria-modal="true" aria-labelledby="pop-title">
+  <div class="settings-head">
+    <h3 id="pop-title">设置</h3>
+    <button class="icon-btn" id="style-close" type="button" aria-label="关闭">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="settings-body">
+    <div class="settings-col">
+      <div class="card">
+        <div class="card-title">运行</div>
+        <label class="opt-row">
+          <span class="opt-name">隐身运行</span>
+          <span class="switch"><input id="hide-window" type="checkbox" checked aria-label="隐身运行"><span class="track"></span></span>
+        </label>
+        <label class="opt-row">
+          <span class="opt-name">萌宠</span>
+          <span class="switch"><input id="pet" type="checkbox" checked aria-label="萌宠"><span class="track"></span></span>
+        </label>
+      </div>
+      <div class="card">
+        <div class="card-title">刷课</div>
+        <label class="opt-row">
+          <span class="opt-name">自动播放</span>
+          <span class="switch"><input id="script-autoplay" type="checkbox" checked aria-label="自动播放"><span class="track"></span></span>
+        </label>
+        <label class="opt-row">
+          <span class="opt-name">自动下一节</span>
+          <span class="switch"><input id="script-autonext" type="checkbox" checked aria-label="自动下一节"><span class="track"></span></span>
+        </label>
+        <label class="opt-row">
+          <span class="opt-name">自动静音</span>
+          <span class="switch"><input id="script-muted" type="checkbox" checked aria-label="自动静音"><span class="track"></span></span>
+        </label>
+        <label class="opt-row">
+          <span class="opt-name">自动识别验证码</span>
+          <span class="switch"><input id="ocr-auto" type="checkbox" checked aria-label="自动识别验证码"><span class="track"></span></span>
+        </label>
+      </div>
+      <div class="card">
+        <div class="card-title">浏览器</div>
+        <div class="seg" id="browser-seg" role="radiogroup" aria-label="浏览器">
+          <button class="seg-btn" type="button" role="radio" data-value="auto" aria-checked="true">自动</button>
+          <button class="seg-btn" type="button" role="radio" data-value="chrome" aria-checked="false" tabindex="-1">Chrome</button>
+          <button class="seg-btn" type="button" role="radio" data-value="msedge" aria-checked="false" tabindex="-1">Edge</button>
+        </div>
+      </div>
+    </div>
+    <div class="settings-col">
+      <div class="card">
+        <div class="card-title">萌宠外观</div>
+        <div class="pop-row"><label for="style-size">大小</label><input id="style-size" type="range" min="70" max="150" step="5" value="100"><output id="style-size-val">100%</output></div>
+        <div class="pop-row"><label for="style-opacity">透明</label><input id="style-opacity" type="range" min="30" max="100" step="5" value="100"><output id="style-opacity-val">100%</output></div>
+      </div>
+      <div class="about-card" id="about-card">
+        <div class="about-brand">小兔助手 <span id="about-version">v0.4.2</span></div>
+        <p class="about-line">如果这个项目帮到了你，欢迎请我喝一杯奶茶。打赏完全自愿，不影响任何功能。</p>
+        <p class="about-line">该软件完全免费，若付费使用，立即退款投诉。</p>
+        <p class="about-line">如有反馈或其他项目需求，欢迎咨询邮箱：<span class="about-mail">2703966790@qq.com</span></p>
+        <div class="tips-row">
+          <figure class="tip">
+            <img src="assets/tips/wechat-tip-qr.png" alt="微信赞赏码" width="132" height="132">
+            <figcaption>微信</figcaption>
+          </figure>
+          <figure class="tip">
+            <img src="assets/tips/alipay-tip.jpg" alt="支付宝赞赏码" width="132" height="132">
+            <figcaption>支付宝</figcaption>
+          </figure>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="settings-foot">
+    <button class="btn-sm" id="style-reset" type="button">恢复默认</button>
+    <span class="spacer"></span>
+    <button class="btn primary" id="settings-done" type="button">完成</button>
+  </div>
+</div>
+</div>
+
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+  <div class="drawer-head">
+    <div>
+      <h2 id="drawer-title">账号</h2>
+      <div class="drawer-sub" id="drawer-sub"></div>
+    </div>
+    <button class="icon-btn" id="drawer-close" type="button" aria-label="关闭">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <form id="drawer-form" novalidate>
+    <div class="field">
+      <label for="d-user">学号</label>
+      <input id="d-user" type="text" autocomplete="username" spellcheck="false">
+      <p class="err" id="d-err-user" hidden>请填写学号</p>
+    </div>
+    <div class="field">
+      <label for="d-remark">备注</label>
+      <input id="d-remark" type="text" maxlength="30" spellcheck="false" placeholder="大号 / 小号 / 室友">
+    </div>
+    <div class="field">
+      <label for="d-pass">密码</label>
+      <div class="pass">
+        <input id="d-pass" type="password" autocomplete="current-password" placeholder="留空不改">
+        <button class="eye" id="d-eye" type="button" aria-label="显示密码">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.6"/></svg>
+        </button>
+      </div>
+      <p class="err" id="d-err-pass" hidden>请填写密码</p>
+      <p class="hint" id="d-lock-hint" hidden>数据目录变更后旧密码无法解开，账号和登录记录都保留，只需重新输入一次密码。</p>
+    </div>
+    <div class="field">
+      <span class="field-label">验证码识别</span>
+      <div class="ocr-row">
+        <span class="chip" id="d-ocr" data-tone="neutral" role="status">自动</span>
+        <button class="window-link" id="d-ocr-retry" type="button" hidden>重试</button>
+      </div>
+    </div>
+    <div class="drawer-foot">
+      <button class="danger-link" id="d-delete" type="button" hidden>删除账号</button>
+      <span class="spacer"></span>
+      <p class="err" id="d-err" hidden></p>
+      <button class="btn primary" id="d-save" type="submit">保存账号</button>
+    </div>
+  </form>
+</aside>
+
+<div class="expand" id="expand-view" hidden>
+  <button class="icon-btn expand-close" id="expand-close" type="button" aria-label="退出放大">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+  </button>
+  <canvas id="expand-frame" width="1280" height="800" aria-label="平台窗口大图"></canvas>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const PHASES = {
+    idle: ['未开始', 'neutral'], preparing: ['准备中', 'warn'], login: ['登录中', 'warn'],
+    queued: ['排队中', 'warn'],
+    starting: ['启动中', 'warn'], running: ['运行中', 'ok'], stopping: ['停止中', 'warn'],
+    'need-account': ['缺少账号', 'danger'], 'need-login': ['需要登录', 'danger'], error: ['异常', 'danger'],
+  };
+  const ACTIVE = ['queued', 'preparing', 'login', 'starting', 'running', 'stopping'];
+
+  let cfg = { pet: true, petSize: 1, petOpacity: 1, hideWindow: true, browser: 'auto', script: { autoPlay: true, autoNext: true, muted: true }, ocrAuto: true, platforms: [], ocr: {} };
+  let platforms = [];
+  let phases = {};
+  let statuses = {};
+  let frames = {};
+  let files = {};
+  let windowsVisible = {};
+  let selected = null;
+  let editing = null;
+  let hasSavedPass = false;
+
+  // —— 预览画面：canvas + rAF 合帧 ——
+  // 引擎按 60fps 上限推流，主进程转成 Uint8Array。这里只保留"最新一帧"：
+  // 解码来不及时直接丢弃中间帧，永远画最新的那张，不排队、不积压延迟。
+  let pendingPaint = null;
+  let pendingForce = false;
+  let painting = false;
+  let lastPainted = null;
+
+  function bitmapOf(f) {
+    return (async () => {
+      try {
+        if (f && f.bytes && f.bytes.byteLength) {
+          return await createImageBitmap(new Blob([f.bytes], { type: 'image/jpeg' }));
+        }
+      } catch (e) {}
+      if (f && f.dataUrl) {
+        return await new Promise((res) => {
+          const im = new Image();
+          im.onload = () => res(im);
+          im.onerror = () => res(null);
+          im.src = f.dataUrl;
+        });
+      }
+      return null;
+    })();
+  }
+
+  function drawBitmap(cv, bmp, w, h) {
+    if (!cv || !bmp) return;
+    if (cv.width !== w) cv.width = w;
+    if (cv.height !== h) cv.height = h;
+    const g = cv.getContext('2d', { alpha: false });
+    if (!g) return;
+    g.drawImage(bmp, 0, 0, w, h);
+  }
+
+  function scheduleFrame(f, force) {
+    if (!f) return;
+    pendingPaint = f;
+    if (force) pendingForce = true;
+    if (painting) return;
+    painting = true;
+    requestAnimationFrame(paintFrame);
+  }
+
+  async function paintFrame() {
+    const f = pendingPaint;
+    const force = pendingForce;
+    pendingPaint = null;
+    pendingForce = false;
+    if (f && (force || f !== lastPainted)) {
+      const bmp = await bitmapOf(f);
+      if (bmp) {
+        const w = f.w || bmp.width || 1280;
+        const h = f.h || bmp.height || 800;
+        drawBitmap($('frame'), bmp, w, h);
+        if (!$('expand-view').hidden) drawBitmap($('expand-frame'), bmp, w, h);
+        if (bmp.close) { try { bmp.close(); } catch (e) {} }
+        lastPainted = f;
+        $('frame').hidden = false;
+        $('stage').classList.add('has-media');
+        $('stage-empty').hidden = true;
+      }
+    }
+    if (pendingPaint) { requestAnimationFrame(paintFrame); return; }
+    painting = false;
+  }
+
+  function fmt(t) {
+    if (!isFinite(t) || t < 0) return '--:--';
+    t = Math.floor(t);
+    return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+  }
+  function allAccounts() {
+    const out = [];
+    for (const p of platforms) for (const a of p.accounts) out.push({ platform: p, acc: a });
+    return out;
+  }
+  function accountByRun(runKey) {
+    return allAccounts().find((x) => x.acc.runKey === runKey) || null;
+  }
+  function phaseOf(runKey) {
+    if (phases[runKey]) return phases[runKey];
+    const hit = accountByRun(runKey);
+    return (hit && hit.acc.phase) || 'idle';
+  }
+  function statusOf(runKey) {
+    const st = statuses[runKey];
+    if (!st) return null;
+    if (!ACTIVE.includes(phaseOf(runKey)) && Date.now() - Date.parse(st.updatedAt || 0) > 120000) return null;
+    return st;
+  }
+  function accountLabel(a) { return a.remark || a.username || '账号'; }
+
+  function chipFor(acc) {
+    const p = phaseOf(acc.runKey);
+    const st = statusOf(acc.runKey);
+    if (p !== 'running' && PHASES[p] && p !== 'idle') return PHASES[p];
+    if (st) {
+      if (st.state === 'captcha') return ['验证码', 'warn'];
+      if (st.state === 'playing') return ['播放中', 'ok'];
+      if (st.state === 'course-start') return ['进入课程', 'ok'];
+      if (st.state === 'course-record') return ['核对学习记录', 'ok'];
+      if (st.state === 'node-done') return ['本节已达标', 'ok'];
+      if (st.state === 'course-done') return ['课程 100%', 'ok'];
+      if (st.state === 'course-partial') return ['仍有未达标', 'warn'];
+      if (st.state === 'skip-done') return ['跳过已完成', 'ok'];
+      if (st.state === 'done') return ['全部完成', 'ok'];
+      if (st.state === 'need-login') return ['需要登录', 'danger'];
+      if (st.state === 'error') return ['异常', 'danger'];
+      if (st.state === 'idle') return [st.stopped ? '已停止' : '本轮结束', 'neutral'];
+    }
+    if (p === 'running' || p === 'starting') return ['运行中', 'ok'];
+    if (p === 'need-account') return ['缺少账号', 'danger'];
+    if (acc.passLocked) return ['需重录密码', 'warn'];
+    if (!acc.hasPassword) return ['未配置', 'neutral'];
+    return ['未开始', 'neutral'];
+  }
+
+  function lineFor(acc) {
+    const p = phaseOf(acc.runKey);
+    if (p === 'need-account') return acc.reason || '缺少账号';
+    if (p === 'queued') return '排队中，等待空闲名额';
+    if (p === 'login') return '正在登录';
+    if (p === 'preparing') return '准备中';
+    if (p === 'starting') return '启动中';
+    if (p === 'stopping') return '停止中';
+    if (p === 'need-login') return acc.passLocked ? '密码需重录，可在预览里登录' : '登录失效';
+    if (p === 'error') return '运行异常';
+    const st = statusOf(acc.runKey);
+    if (st) {
+      if (st.state === 'captcha') return '等待验证码';
+      if (st.state === 'skip-done') return '跳过已完成';
+      if (st.state === 'course-done') return '课程 100%';
+      if (st.state === 'course-partial') return '仍有未达标，下轮继续';
+      if (st.state === 'done') return '全部完成';
+      if (st.plan) return '补学 ' + st.plan.index + '/' + st.plan.total + (st.node ? ' · 第 ' + st.node.index + '/' + (st.node.total || '?') + ' 节' : '');
+      if (st.node) return '第 ' + st.node.index + '/' + (st.node.total || '?') + ' 节';
+      if (st.state === 'course-start' && st.course) return st.course.title;
+      if (st.state === 'idle') return st.stopped ? '已停止' : '本轮结束';
+      if (st.state === 'error') return '运行异常';
+      if (st.state === 'need-login') return '登录失效';
+    }
+    if (p === 'running') return '等待画面';
+    if (acc.passLocked) return '密码需重录（账号保留）';
+    if (!acc.hasPassword) return '未配置';
+    return '未开始';
+  }
+
+  function metricsFor(acc) {
+    const st = statusOf(acc.runKey);
+    if (st && st.node) {
+      const n = st.node;
+      const pct = n.duration ? Math.min(100, (n.currentTime / n.duration) * 100) : 0;
+      return { time: fmt(n.currentTime) + ' / ' + fmt(n.duration), pct: Math.round(pct) };
+    }
+    if (st && st.state === 'done') return { time: '', pct: 100 };
+    if (st && st.record && st.record.total) {
+      return { time: st.node ? fmt(st.node.currentTime) + ' / ' + fmt(st.node.duration) : '', pct: Math.round((st.record.done / st.record.total) * 100) };
+    }
+    if (st && st.course && st.course.progress != null) {
+      return { time: '', pct: Math.round(st.course.progress) };
+    }
+    return { time: '', pct: 0 };
+  }
+
+  function runningCount() {
+    return allAccounts().filter((x) => ACTIVE.includes(phaseOf(x.acc.runKey))).length;
+  }
+
+  function renderTop() {
+    const n = runningCount();
+    $('top-meta').textContent = n ? n + ' 个账号运行中' : '';
+  }
+
+  function platformCard(p) {
+    const card = el('article', 'platform-card');
+    card.dataset.key = p.key;
+    const head = el('div', 'platform-head');
+    const id = el('div', 'platform-id');
+    const name = el('div', 'platform-name');
+    const nameText = el('span', 'platform-title', p.label);
+    nameText.title = p.label;
+    name.appendChild(nameText);
+    name.appendChild(el('span', 'platform-host', p.host || ''));
+    id.appendChild(name);
+    head.appendChild(id);
+    const chip = el('span', 'chip sm');
+    chip.dataset.role = 'platform-chip';
+    chip.dataset.tone = 'neutral';
+    head.appendChild(chip);
+    card.appendChild(head);
+
+    if (p.accounts.length) {
+      const actions = el('div', 'platform-actions');
+      const startAll = el('button', 'btn-sm primary', '全部运行');
+      startAll.type = 'button';
+      startAll.dataset.act = 'start-all';
+      startAll.dataset.platform = p.key;
+      const stopAll = el('button', 'btn-sm', '停止');
+      stopAll.type = 'button';
+      stopAll.dataset.act = 'stop-all';
+      stopAll.dataset.platform = p.key;
+      actions.appendChild(startAll);
+      actions.appendChild(stopAll);
+      card.appendChild(actions);
+
+      const list = el('div', 'account-list');
+      for (const a of p.accounts) list.appendChild(accountRow(p, a));
+      card.appendChild(list);
+    }
+    const add = el('button', 'add-account', '+ 添加账号');
+    add.type = 'button';
+    add.dataset.act = 'add';
+    add.dataset.platform = p.key;
+    card.appendChild(add);
+    return card;
+  }
+
+  function avatarFor(a) {
+    const text = (a.remark || a.username || '?').trim();
+    const av = el('span', 'account-avatar', text.charAt(0).toUpperCase() || '?');
+    let h = 0;
+    for (const ch of String(a.username || a.runKey || '')) h = (h * 31 + ch.charCodeAt(0)) % 3;
+    if (h === 1) av.classList.add('tone-b');
+    else if (h === 2) av.classList.add('tone-c');
+    return av;
+  }
+
+  function accountRow(p, a) {
+    const row = el('div', 'account-row');
+    row.dataset.run = a.runKey;
+    row.dataset.platform = p.key;
+    row.tabIndex = 0;
+    row.setAttribute('role', 'button');
+    if (a.runKey === selected) row.setAttribute('aria-current', 'true');
+
+    const c = chipFor(a);
+    const top = el('div', 'account-top');
+    top.appendChild(avatarFor(a));
+    const name = el('span', 'account-name', a.username || '未填写学号');
+    name.title = a.username || '';
+    top.appendChild(name);
+    const remark = el('button', 'remark' + (a.remark ? '' : ' empty'));
+    remark.type = 'button';
+    remark.dataset.act = 'edit';
+    remark.dataset.platform = p.key;
+    remark.dataset.id = a.id;
+    remark.title = '编辑账号';
+    remark.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20l4.5-1 10-10L15 5 5 15l-1 5Z"/></svg>';
+    remark.appendChild(document.createTextNode(a.remark || '备注'));
+    top.appendChild(remark);
+
+    const p0 = phaseOf(a.runKey);
+    const running = ACTIVE.includes(p0);
+    const btn = el('button', 'mini' + (running ? '' : ' primary'), running ? '停止' : '开始');
+    btn.type = 'button';
+    btn.dataset.act = running ? 'acc-stop' : 'acc-start';
+    btn.dataset.platform = p.key;
+    btn.dataset.id = a.id;
+    btn.dataset.run = a.runKey;
+    if (p0 === 'stopping') btn.disabled = true;
+    top.appendChild(btn);
+    row.appendChild(top);
+
+    const m = metricsFor(a);
+    const line = el('div', 'account-line');
+    const state = el('span', 'account-state', lineFor(a));
+    state.dataset.tone = c[1];
+    line.appendChild(state);
+    const tm = el('span', 'account-time', m.time); tm.dataset.role = 'time';
+    const pc = el('span', 'account-pct', m.pct > 0 ? m.pct + '%' : ''); pc.dataset.role = 'pct';
+    line.appendChild(tm);
+    line.appendChild(pc);
+    row.appendChild(line);
+
+    const bar = el('div', 'account-bar');
+    const fill = el('i'); fill.dataset.role = 'bar'; fill.style.width = m.pct + '%';
+    bar.appendChild(fill);
+    row.appendChild(bar);
+    return row;
+  }
+
+  function renderPlatforms() {
+    const box = $('platforms');
+    box.textContent = '';
+    for (const p of platforms) box.appendChild(platformCard(p));
+    updatePlatformDom();
+  }
+
+  function updatePlatformDom() {
+    for (const card of $('platforms').children) {
+      const p = platforms.find((x) => x.key === card.dataset.key);
+      if (!p) continue;
+      const active = p.accounts.filter((a) => ACTIVE.includes(phaseOf(a.runKey)) && phaseOf(a.runKey) !== 'queued').length;
+      const queued = p.accounts.filter((a) => phaseOf(a.runKey) === 'queued').length;
+      const stopping = p.accounts.some((a) => phaseOf(a.runKey) === 'stopping');
+      const runnable = p.accounts.filter((a) => a.hasPassword);
+      const chip = card.querySelector('[data-role="platform-chip"]');
+      if (chip) {
+        chip.textContent = stopping ? '停止中' : active ? active + ' 运行中' : queued ? queued + ' 排队中' : '未开始';
+        chip.dataset.tone = stopping ? 'warn' : active ? 'ok' : queued ? 'warn' : 'neutral';
+      }
+      const startAll = card.querySelector('[data-act="start-all"]');
+      const stopAll = card.querySelector('[data-act="stop-all"]');
+      if (startAll) startAll.disabled = !runnable.length || runnable.every((a) => ACTIVE.includes(phaseOf(a.runKey)));
+      if (stopAll) stopAll.disabled = !active && !stopping;
+    }
+  }
+
+  function updateAccountDom(runKey) {
+    const rows = runKey
+      ? $('platforms').querySelectorAll('.account-row[data-run="' + runKey + '"]')
+      : $('platforms').querySelectorAll('.account-row');
+    for (const row of rows) {
+      const hit = accountByRun(row.dataset.run);
+      if (!hit) continue;
+      const a = hit.acc;
+      const c = chipFor(a);
+      const state = row.querySelector('.account-state');
+      if (state) { state.textContent = lineFor(a); state.dataset.tone = c[1]; }
+      const m = metricsFor(a);
+      const tm = row.querySelector('[data-role="time"]');
+      const pc = row.querySelector('[data-role="pct"]');
+      const bar = row.querySelector('[data-role="bar"]');
+      if (tm) tm.textContent = m.time;
+      if (pc) pc.textContent = m.pct > 0 ? m.pct + '%' : '';
+      if (bar) bar.style.width = m.pct + '%';
+      const btn = row.querySelector('.mini');
+      if (btn) {
+        const p = phaseOf(a.runKey);
+        const running = ACTIVE.includes(p);
+        btn.textContent = running ? '停止' : '开始';
+        btn.dataset.act = running ? 'acc-stop' : 'acc-start';
+        btn.classList.toggle('primary', !running);
+        btn.disabled = p === 'stopping';
+      }
+    }
+  }
+
+  function bestImage(key) {
+    return frames[key] || files[key] || null;
+  }
+
+  function previewChip(acc, hasImg) {
+    const p = phaseOf(acc.runKey);
+    if (!hasImg) {
+      if (ACTIVE.includes(p)) return ['等待画面', 'warn'];
+      if (p === 'need-account') return ['缺少账号', 'danger'];
+      if (p === 'need-login') return ['需要登录', 'danger'];
+      if (p === 'error') return ['异常', 'danger'];
+      return ['未开始', 'neutral'];
+    }
+    if (ACTIVE.includes(p)) return ['实时', 'ok'];
+    return ['已暂停', 'neutral'];
+  }
+
+  function renderPreview() {
+    const hit = selected ? accountByRun(selected) : null;
+    const toggle = $('window-toggle');
+    if (!hit) {
+      $('preview-title').textContent = '预览';
+      $('preview-host').textContent = '';
+      $('preview-chip').textContent = '未开始';
+      $('preview-chip').dataset.tone = 'neutral';
+      $('frame').hidden = true;
+      lastPainted = null;
+      $('stage').classList.remove('has-media');
+      $('stage-empty').hidden = false;
+      $('empty-text').textContent = '还没有画面';
+      $('empty-action').hidden = !platforms.length;
+      $('empty-action').textContent = '添加账号';
+      $('empty-action').dataset.mode = 'add';
+      $('preview-time').textContent = '';
+      $('expand').disabled = true;
+      toggle.hidden = true;
+      return;
+    }
+    const { platform, acc } = hit;
+    $('preview-title').textContent = platform.label + (acc.remark || acc.username ? ' · ' + accountLabel(acc) : '');
+    try { $('preview-host').textContent = new URL(platform.origin).hostname; } catch (e) { $('preview-host').textContent = platform.origin; }
+    const img = bestImage(acc.runKey);
+    const chipInfo = previewChip(acc, !!img);
+    $('preview-chip').textContent = chipInfo[0];
+    $('preview-chip').dataset.tone = chipInfo[1];
+    if (img) {
+      scheduleFrame(img);
+      $('frame').hidden = false;
+      $('stage').classList.add('has-media');
+      $('stage-empty').hidden = true;
+      $('preview-time').textContent = new Date(img.at || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
+      $('expand').disabled = false;
+    } else {
+      $('frame').hidden = true;
+      lastPainted = null;
+      $('stage').classList.remove('has-media');
+      $('stage-empty').hidden = false;
+      $('preview-time').textContent = '';
+      $('expand').disabled = true;
+      const p = phaseOf(acc.runKey);
+      let text = '还没有画面';
+      let action = acc.hasPassword ? '开始刷课' : '配置账号';
+      let mode = acc.hasPassword ? 'start' : 'edit';
+      if (ACTIVE.includes(p)) { text = '等待画面'; action = ''; mode = ''; }
+      else if (p === 'need-login') { text = '需要登录'; action = '重新开始'; mode = 'start'; }
+      else if (p === 'error') { text = '运行异常'; action = '重新开始'; mode = 'start'; }
+      else if (p === 'need-account') { text = '缺少账号'; action = '配置账号'; mode = 'edit'; }
+      $('empty-text').textContent = text;
+      $('empty-action').hidden = !action;
+      $('empty-action').textContent = action || '';
+      $('empty-action').dataset.mode = mode;
+    }
+    const active = ACTIVE.includes(phaseOf(acc.runKey));
+    $('preview-hint').hidden = !(img && active);
+    toggle.hidden = !active;
+    toggle.textContent = windowsVisible[acc.runKey] ? '隐藏窗口' : '显示窗口';
+  }
+
+  function tick() {
+    renderTop();
+    updatePlatformDom();
+    updateAccountDom();
+    const hit = selected ? accountByRun(selected) : null;
+    if (hit) {
+      const c = previewChip(hit.acc, !!bestImage(hit.acc.runKey));
+      $('preview-chip').textContent = c[0];
+      $('preview-chip').dataset.tone = c[1];
+      const active = ACTIVE.includes(phaseOf(hit.acc.runKey));
+      $('preview-hint').hidden = !(active && !!bestImage(hit.acc.runKey));
+      $('window-toggle').hidden = !active;
+      $('window-toggle').textContent = windowsVisible[hit.acc.runKey] ? '隐藏窗口' : '显示窗口';
+    }
+  }
+
+  function selectAccount(runKey) {
+    selected = runKey;
+    window.cdas.previewFocus(runKey || '');
+    for (const row of $('platforms').querySelectorAll('.account-row')) {
+      row.setAttribute('aria-current', row.dataset.run === runKey ? 'true' : 'false');
+    }
+    renderPreview();
+  }
+
+  async function refresh() {
+    const c = await window.cdas.getConfig();
+    cfg = c;
+    platforms = c.platforms || [];
+    phases = {};
+    for (const p of platforms) {
+      for (const a of p.accounts) {
+        phases[a.runKey] = a.phase || 'idle';
+        if (a.status) statuses[a.runKey] = a.status;
+      }
+    }
+    const all = allAccounts();
+    if (!selected || !all.some((x) => x.acc.runKey === selected)) {
+      const active = all.find((x) => ACTIVE.includes(phaseOf(x.acc.runKey)));
+      selected = (active || all[0] || {}).acc?.runKey || null;
+    }
+    window.cdas.previewFocus(selected || '');
+    if (c.version) $('about-version').textContent = 'v' + c.version;
+    $('pet').checked = c.pet !== false;
+    $('hide-window').checked = c.hideWindow !== false;
+    const sc = c.script || {};
+    $('script-autoplay').checked = sc.autoPlay !== false;
+    $('script-autonext').checked = sc.autoNext !== false;
+    $('script-muted').checked = sc.muted !== false;
+    $('ocr-auto').checked = c.ocrAuto !== false;
+    $('style-size').value = String(Math.round((c.petSize || 1) * 100));
+    $('style-size-val').textContent = Math.round((c.petSize || 1) * 100) + '%';
+    $('style-opacity').value = String(Math.round((c.petOpacity != null ? c.petOpacity : 1) * 100));
+    $('style-opacity-val').textContent = Math.round((c.petOpacity != null ? c.petOpacity : 1) * 100) + '%';
+    setBrowser(c.browser || 'auto');
+    renderPlatforms();
+    renderPreview();
+    renderTop();
+  }
+
+  async function startAccount(platformKey, accountId) {
+    const hit = allAccounts().find((x) => x.acc.id === accountId && x.platform.key === platformKey);
+    if (!hit) return;
+    if (!hit.acc.hasPassword) { openDrawer('edit', platformKey, accountId); return; }
+    const r = await window.cdas.start({ platform: platformKey, accountId });
+    if (r && r.ok && r.runKey) selectAccount(r.runKey);
+    if (r && r.needAccount) openDrawer('edit', platformKey, accountId);
+  }
+
+  async function startAllPlatform(platformKey) {
+    const r = await window.cdas.start({ platform: platformKey });
+    if (r && r.needAccount) {
+      if (r.accountId) openDrawer('edit', platformKey, r.accountId);
+      else openDrawer('new', platformKey);
+    }
+  }
+
+  // —— 预览交互：指针 / 滚轮 / 键盘（含输入法）转发到真实页面 ——
+  // img 用 object-fit:contain 铺满舞台，真正显示的画面是其中按比例缩放的一块；坐标按这块区域归一化到 0–1。
+  // 画面尺寸用最近一帧的 w/h，不依赖 naturalWidth（每帧换 src 会瞬间归零，之前点击就是这么丢的）。
+  function mediaBox(img) {
+    const r = img.getBoundingClientRect();
+    const f = (selected && frames[selected]) || {};
+    // 文件预览不带尺寸，用图片自身尺寸；换 src 的瞬间 naturalWidth 会归零，所以缓存上次有效的值
+    if (img.naturalWidth && img.naturalHeight) { img.dataset.vw = img.naturalWidth; img.dataset.vh = img.naturalHeight; }
+    const w = f.w || Number(img.dataset.vw) || img.naturalWidth || 1280;
+    const h = f.h || Number(img.dataset.vh) || img.naturalHeight || 800;
+    const s = Math.min(r.width / w, r.height / h);
+    const bw = w * s, bh = h * s;
+    return { left: r.left + (r.width - bw) / 2, top: r.top + (r.height - bh) / 2, w: bw, h: bh, scale: s };
+  }
+  function normPoint(box, clientX, clientY) {
+    return { x: (clientX - box.left) / (box.w || 1), y: (clientY - box.top) / (box.h || 1) };
+  }
+  const inside = (p) => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1;
+  function sendInput(ev) {
+    if (!selected || !accountByRun(selected)) return false;
+    if (!ACTIVE.includes(phaseOf(selected))) return false;
+    window.cdas.input({ run: selected, ev });
+    return true;
+  }
+  function ripple(host, box, clientX, clientY) {
+    const dot = el('span', 'ripple');
+    dot.style.left = (clientX - box.left) + 'px';
+    dot.style.top = (clientY - box.top) + 'px';
+    host.appendChild(dot);
+    setTimeout(() => dot.remove(), 700);
+  }
+  const sink = $('stage-input');
+  function focusSink() { try { sink.focus({ preventScroll: true }); } catch (e) {} }
+  let lastWheel = 0;
+  function bindPreviewInput(img, host) {
+    let pressed = false;
+    let lastMove = 0;
+    let box = null;
+    img.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+      box = mediaBox(img);
+      const p = normPoint(box, e.clientX, e.clientY);
+      if (!inside(p) || !sendInput({ type: 'down', x: p.x, y: p.y, button: e.button })) return;
+      e.preventDefault();
+      pressed = true;
+      try { img.setPointerCapture(e.pointerId); } catch (err) {}
+      focusSink();
+      ripple(host, box, e.clientX, e.clientY);
+    });
+    img.addEventListener('pointermove', (e) => {
+      if (!pressed) return;
+      const now = Date.now();
+      if (now - lastMove < 40) return;
+      lastMove = now;
+      const p = normPoint(box, e.clientX, e.clientY);
+      sendInput({ type: 'move', x: Math.min(1, Math.max(0, p.x)), y: Math.min(1, Math.max(0, p.y)) });
+    });
+    const release = (e) => {
+      if (!pressed) return;
+      pressed = false;
+      const p = normPoint(box, e.clientX, e.clientY);
+      sendInput({ type: 'up', x: Math.min(1, Math.max(0, p.x)), y: Math.min(1, Math.max(0, p.y)), button: e.button });
+      try { img.releasePointerCapture(e.pointerId); } catch (err) {}
+    };
+    img.addEventListener('pointerup', release);
+    img.addEventListener('pointercancel', release);
+    img.addEventListener('contextmenu', (e) => e.preventDefault());
+    img.addEventListener('dragstart', (e) => e.preventDefault());
+    img.addEventListener('wheel', (e) => {
+      const b = mediaBox(img);
+      const p = normPoint(b, e.clientX, e.clientY);
+      if (!inside(p)) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastWheel < 40) return;
+      lastWheel = now;
+      const f = (selected && frames[selected]) || {};
+      const k = (f.h && b.h) ? f.h / b.h : 1;
+      sendInput({ type: 'wheel', x: p.x, y: p.y, dx: Math.round(e.deltaX * k), dy: Math.round(e.deltaY * k) });
+    }, { passive: false });
+  }
+  bindPreviewInput($('frame'), $('stage'));
+  bindPreviewInput($('expand-frame'), $('expand-view'));
+
+  // 键盘：可打印字符走 text（引擎按字符输入，中文也可）；控制键/组合键走 key。
+  // 输入法组合期间的 keydown 是 Process/229，跳过；compositionend 时把整段文字发过去。
+  const NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Insert|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown)$/;
+  $('stage').addEventListener('keydown', (e) => {
+    if (!selected || !bestImage(selected)) return;
+    if (e.isComposing || e.key === 'Process' || e.keyCode === 229) return;
+    if (e.key === 'Escape') return;
+    const mod = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      sendInput({ type: 'text', text: e.key });
+      return;
+    }
+    if (NAMED_KEYS.test(e.key) || (e.key.length === 1 && (e.ctrlKey || e.altKey))) {
+      e.preventDefault();
+      sendInput(Object.assign({ type: 'key', key: e.key }, mod));
+    }
+  });
+  sink.addEventListener('compositionend', (e) => {
+    if (e.data) sendInput({ type: 'text', text: e.data });
+    sink.value = '';
+  });
+  sink.addEventListener('input', (e) => {
+    if (!e.isComposing) sink.value = '';
+  });
+  $('expand-view').addEventListener('pointerdown', () => focusSink());
+
+  // —— 放大 ——
+  function openExpand() {
+    const img = selected && bestImage(selected);
+    if (!img) return;
+    scheduleFrame(img, true);
+    $('expand-view').hidden = false;
+    $('expand').setAttribute('aria-expanded', 'true');
+    $('expand-close').focus();
+  }
+  function closeExpand() {
+    if ($('expand-view').hidden) return;
+    $('expand-view').hidden = true;
+    $('expand').setAttribute('aria-expanded', 'false');
+    $('stage').focus();
+  }
+  $('expand').addEventListener('click', openExpand);
+  $('expand-close').addEventListener('click', closeExpand);
+  $('expand-view').addEventListener('click', (e) => { if (e.target === $('expand-view')) closeExpand(); });
+
+  // —— 账号抽屉 ——
+  let drawerReturn = null;
+  function openDrawer(mode, platformKey, accountId) {
+    const platform = platforms.find((p) => p.key === platformKey);
+    if (!platform) return;
+    const acc = accountId ? platform.accounts.find((a) => a.id === accountId) : null;
+    if (mode === 'edit' && !acc) return;
+    drawerReturn = document.activeElement;
+    editing = { mode, platform: platformKey, id: accountId || '' };
+    hasSavedPass = !!(acc && acc.hasPassword);
+    $('drawer-title').textContent = mode === 'new' ? '添加账号' : '账号设置';
+    $('drawer-sub').textContent = platform.label + (platform.host ? ' · ' + platform.host : '');
+    $('d-user').value = acc ? acc.username : '';
+    $('d-remark').value = acc ? acc.remark : '';
+    $('d-pass').value = '';
+    $('d-pass').placeholder = mode === 'new' ? '' : '留空不改';
+    $('d-lock-hint').hidden = !(acc && acc.passLocked);
+    if (acc && acc.passLocked) $('d-pass').placeholder = '请重新输入密码';
+    $('d-err').hidden = true;
+    $('d-err-user').hidden = true;
+    $('d-err-pass').hidden = true;
+    $('d-eye').setAttribute('aria-label', '显示密码');
+    $('d-pass').type = 'password';
+    $('d-delete').hidden = mode === 'new';
+    $('d-delete').textContent = '删除账号';
+    renderOcrChip();
+    $('scrim').hidden = false;
+    $('drawer').hidden = false;
+    setTimeout(() => $('d-user').focus(), 40);
+  }
+  function renderOcrChip() {
+    const o = cfg.ocr || {};
+    let text = '自动';
+    let tone = 'neutral';
+    if (cfg.ocrAuto === false || o.state === 'off') { text = '已关闭'; }
+    else if (o.state === 'ready') { text = '已就绪'; tone = 'ok'; }
+    else if (o.state === 'starting') { text = '启动中'; tone = 'warn'; }
+    else if (o.state === 'error') { text = '启动失败'; tone = 'danger'; }
+    $('d-ocr').textContent = text;
+    $('d-ocr').dataset.tone = tone;
+    $('d-ocr').title = o.reason || '';
+    $('d-ocr-retry').hidden = o.state !== 'error';
+  }
+  function closeDrawer() {
+    $('scrim').hidden = true;
+    $('drawer').hidden = true;
+    editing = null;
+    disarmDelete();
+    if (drawerReturn && document.contains(drawerReturn)) drawerReturn.focus();
+    drawerReturn = null;
+  }
+  $('drawer-close').addEventListener('click', closeDrawer);
+  $('scrim').addEventListener('click', closeDrawer);
+  $('d-eye').addEventListener('click', () => {
+    const show = $('d-pass').type === 'password';
+    $('d-pass').type = show ? 'text' : 'password';
+    $('d-eye').setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+  });
+  $('drawer-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!editing) return;
+    const user = $('d-user').value.trim();
+    const remark = $('d-remark').value.trim();
+    const pass = $('d-pass').value;
+    let bad = false;
+    $('d-err-user').hidden = !!user;
+    if (!user) bad = true;
+    const hit = allAccounts().find((x) => x.platform.key === editing.platform && x.acc.id === editing.id);
+    const needPass = (editing.mode === 'new' && !hasSavedPass) || !!(hit && hit.acc.passLocked);
+    $('d-err-pass').hidden = !(needPass && !pass);
+    if (needPass && !pass) bad = true;
+    if (bad) return;
+    const r = await window.cdas.saveAccount({ platform: editing.platform, id: editing.id, username: user, remark, password: pass || undefined });
+    if (!r.ok) {
+      $('d-err').textContent = r.error || '保存失败';
+      $('d-err').hidden = false;
+      return;
+    }
+    closeDrawer();
+    selected = r.runKey;
+    await refresh();
+  });
+  let deleteArmed = false;
+  let deleteTimer = null;
+  function disarmDelete() {
+    clearTimeout(deleteTimer);
+    deleteArmed = false;
+    $('d-delete').textContent = '删除账号';
+    $('d-delete').classList.remove('armed');
+  }
+  $('d-delete').addEventListener('click', async () => {
+    if (!editing || editing.mode !== 'edit') return;
+    const hit = allAccounts().find((x) => x.platform.key === editing.platform && x.acc.id === editing.id);
+    if (!hit) return;
+    if (!deleteArmed) {
+      deleteArmed = true;
+      $('d-delete').textContent = '再点一次删除';
+      $('d-delete').classList.add('armed');
+      clearTimeout(deleteTimer);
+      deleteTimer = setTimeout(disarmDelete, 2600);
+      return;
+    }
+    disarmDelete();
+    const r = await window.cdas.deleteAccount({ platform: editing.platform, id: editing.id });
+    if (!r.ok) {
+      $('d-err').textContent = r.error || '删除失败';
+      $('d-err').hidden = false;
+      return;
+    }
+    closeDrawer();
+    if (selected === hit.acc.runKey) selected = null;
+    await refresh();
+  });
+
+  // —— 平台列表交互 ——
+  $('platforms').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (btn) {
+      e.stopPropagation();
+      const act = btn.dataset.act;
+      if (act === 'add') openDrawer('new', btn.dataset.platform);
+      else if (act === 'edit') openDrawer('edit', btn.dataset.platform, btn.dataset.id);
+      else if (act === 'start-all') startAllPlatform(btn.dataset.platform);
+      else if (act === 'stop-all') window.cdas.stop({ platform: btn.dataset.platform });
+      else if (act === 'acc-start') startAccount(btn.dataset.platform, btn.dataset.id);
+      else if (act === 'acc-stop') window.cdas.stop({ platform: btn.dataset.platform, accountId: btn.dataset.id });
+      return;
+    }
+    const row = e.target.closest('.account-row');
+    if (row) selectAccount(row.dataset.run);
+  });
+  $('platforms').addEventListener('keydown', (e) => {
+    if (e.target.closest('button')) return;
+    const row = e.target.closest('.account-row');
+    if (row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectAccount(row.dataset.run); }
+  });
+  $('empty-action').addEventListener('click', () => {
+    const mode = $('empty-action').dataset.mode;
+    const hit = selected ? accountByRun(selected) : null;
+    if (mode === 'add') {
+      const first = platforms[0];
+      if (first) openDrawer('new', first.key);
+      return;
+    }
+    if (!hit) return;
+    if (mode === 'start') startAccount(hit.platform.key, hit.acc.id);
+    else openDrawer('edit', hit.platform.key, hit.acc.id);
+  });
+  $('window-toggle').addEventListener('click', async () => {
+    if (!selected) return;
+    const r = await window.cdas.windowToggle(selected);
+    if (r.ok) { windowsVisible[selected] = r.visible; renderPreview(); }
+    else {
+      $('window-toggle').textContent = '窗口操作失败';
+      setTimeout(renderPreview, 2000);
+    }
+  });
+
+  // —— 顶栏开关与外观 ——
+  $('pet').addEventListener('change', async () => {
+    const r = await window.cdas.petToggle();
+    $('pet').checked = !!r.visible;
+  });
+  $('hide-window').addEventListener('change', async () => {
+    const r = await window.cdas.setPrefs({ hideWindow: $('hide-window').checked });
+    $('hide-window').checked = r.hideWindow !== false;
+  });
+  let styleTimer = null;
+  function pushStyle() {
+    const size = Number($('style-size').value) / 100;
+    const opacity = Number($('style-opacity').value) / 100;
+    $('style-size-val').textContent = Math.round(size * 100) + '%';
+    $('style-opacity-val').textContent = Math.round(opacity * 100) + '%';
+    clearTimeout(styleTimer);
+    styleTimer = setTimeout(() => {
+      window.cdas.setPrefs({ petSize: size, petOpacity: opacity });
+    }, 140);
+  }
+  $('style-size').addEventListener('input', pushStyle);
+  $('style-opacity').addEventListener('input', pushStyle);
+  function setBrowser(value) {
+    const v = ['auto', 'chrome', 'msedge'].includes(value) ? value : 'auto';
+    for (const b of $('browser-seg').querySelectorAll('.seg-btn')) {
+      const on = b.dataset.value === v;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      b.tabIndex = on ? 0 : -1;
+    }
+    return v;
+  }
+  $('browser-seg').addEventListener('click', async (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    const v = setBrowser(btn.dataset.value);
+    await window.cdas.setPrefs({ browser: v });
+  });
+  $('browser-seg').addEventListener('keydown', (e) => {
+    const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
+    if (!keys.includes(e.key)) return;
+    e.preventDefault();
+    const btns = [...$('browser-seg').querySelectorAll('.seg-btn')];
+    const cur = btns.findIndex((b) => b.classList.contains('is-on'));
+    let next = cur < 0 ? 0 : cur;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (cur - 1 + btns.length) % btns.length;
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (cur + 1) % btns.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = btns.length - 1;
+    const v = setBrowser(btns[next].dataset.value);
+    btns[next].focus();
+    window.cdas.setPrefs({ browser: v });
+  });
+  async function pushScript() {
+    await window.cdas.setPrefs({ script: {
+      autoPlay: $('script-autoplay').checked,
+      autoNext: $('script-autonext').checked,
+      muted: $('script-muted').checked,
+    } });
+  }
+  $('script-autoplay').addEventListener('change', pushScript);
+  $('script-autonext').addEventListener('change', pushScript);
+  $('script-muted').addEventListener('change', pushScript);
+  $('ocr-auto').addEventListener('change', async () => {
+    const r = await window.cdas.setPrefs({ ocrAuto: $('ocr-auto').checked });
+    $('ocr-auto').checked = r.ocrAuto !== false;
+    cfg.ocrAuto = r.ocrAuto !== false;
+    if (r.ocr) { cfg.ocr = r.ocr; renderOcrChip(); }
+  });
+  $('d-ocr-retry').addEventListener('click', async () => {
+    $('d-ocr-retry').disabled = true;
+    const r = await window.cdas.ocrRestart();
+    $('d-ocr-retry').disabled = false;
+    if (r) { cfg.ocr = { state: r.state, base: r.base, reason: r.reason }; renderOcrChip(); }
+  });
+  $('style-reset').addEventListener('click', async () => {
+    $('style-size').value = '100';
+    $('style-opacity').value = '100';
+    setBrowser('auto');
+    $('script-autoplay').checked = true;
+    $('script-autonext').checked = true;
+    $('script-muted').checked = true;
+    $('ocr-auto').checked = true;
+    pushStyle();
+    await window.cdas.setPrefs({ browser: 'auto' });
+    await pushScript();
+    const r = await window.cdas.setPrefs({ ocrAuto: true });
+    cfg.ocrAuto = r.ocrAuto !== false;
+  });
+  // —— 设置面板 ——
+  function setPop(open) {
+    $('settings-layer').hidden = !open;
+    $('style-pop').hidden = !open;
+    $('pet-style').setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) $('style-close').focus();
+  }
+  const settingsOpen = () => !$('settings-layer').hidden;
+  $('pet-style').addEventListener('click', () => setPop(!settingsOpen()));
+  $('style-close').addEventListener('click', () => { setPop(false); $('pet-style').focus(); });
+  $('settings-done').addEventListener('click', () => { setPop(false); $('pet-style').focus(); });
+  $('settings-scrim').addEventListener('click', () => { setPop(false); $('pet-style').focus(); });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (settingsOpen()) { setPop(false); $('pet-style').focus(); return; }
+    if (!$('expand-view').hidden) { closeExpand(); return; }
+    if (!$('drawer').hidden) closeDrawer();
+  });
+
+  // —— 主进程事件 ——
+  window.cdas.onPhase((p) => {
+    phases[p.key] = p.phase;
+    const hit = accountByRun(p.key);
+    if (hit) hit.acc.phase = p.phase;
+    renderPlatforms();
+    renderPreview();
+  });
+  window.cdas.onStatus((p) => {
+    statuses[p.key] = p.data;
+    // 只重绘发生变化的账号行，避免每个账号每 5 秒都全量遍历 DOM
+    updateAccountDom(p.key);
+    updatePlatformDom();
+    renderTop();
+    if (p.key === selected) renderPreview();
+  });
+  window.cdas.onFrame((p) => {
+    frames[p.key] = { bytes: p.bytes, dataUrl: p.dataUrl, w: p.w, h: p.h, at: p.at || Date.now() };
+    if (p.key !== selected) return;
+    renderPreview();
+    scheduleFrame(frames[p.key]);
+  });
+  window.cdas.onPreview((p) => {
+    files[p.key] = { dataUrl: p.dataUrl, at: p.at || Date.now() };
+    if (p.key === selected) renderPreview();
+  });
+  window.cdas.onOcr((o) => {
+    cfg.ocr = o || {};
+    renderOcrChip();
+  });
+  window.cdas.onRefresh(() => { refresh(); });
+
+  window.__uiLoadedAt = Date.now();
+  window.addEventListener('error', (e) => console.log('[ui] error ' + (e && e.message || e)));
+  console.log('[ui] loaded ' + window.__uiLoadedAt);
+
+  // 关于/赞赏内容与主进程常量比对：删除或改写会让应用拒绝启动
+  async function verifyAbout() {
+    const lines = Array.from(document.querySelectorAll('#about-card .about-line')).map((p) => p.textContent.trim());
+    const imgs = Array.from(document.querySelectorAll('#about-card img'));
+    await Promise.all(imgs.map((im) => (im.complete ? Promise.resolve() : new Promise((res) => { im.onload = res; im.onerror = res; }))));
+    const images = imgs.length === 2 && imgs.every((im) => im.complete && im.naturalWidth > 0);
+    try {
+      const r = await window.cdas.verifyAbout({ lines, images });
+      if (!r || !r.ok) console.log('[ui] about verify failed');
+    } catch (e) { console.log('[ui] about verify error ' + (e && e.message || e)); }
+  }
+  verifyAbout();
+  setInterval(tick, 1000);
+  refresh();
+</script>
+</body>
+</html>
