@@ -483,11 +483,15 @@ function petSummary() {
   items.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   const hasError = items.some((i) => i.phase === 'error');
   const hasAlert = items.some((i) => i.phase === 'need-login' || i.state === 'captcha');
+  const hasOffline = items.some((i) => i.state === 'offline');
   const count = items.length;
   const doneFresh = !count && lastDone.at && Date.now() - lastDone.at < 90000;
   return {
     state: count ? 'active' : doneFresh ? 'done' : 'idle',
-    mood: hasError ? 'sad' : hasAlert ? 'alert' : count ? 'busy' : doneFresh ? 'happy' : 'sleep',
+    mood: hasError ? 'sad'
+      : hasAlert ? 'alert'
+        : hasOffline ? 'dizzy'
+          : count ? 'busy' : doneFresh ? 'happy' : 'sleep',
     title: doneFresh ? '看完啦' : '',
     doneLabel: doneFresh ? lastDone.label : '',
     items: items.slice(0, 6),
@@ -1586,8 +1590,8 @@ function registerIpc() {
     if ('hideWindow' in patch) {
       for (const runKey of runs.keys()) {
         if (!runs.get(runKey) || !(runs.get(runKey).engine || runs.get(runKey).loginProc)) continue;
-        if (cfg.hideWindow) { cloakHide(runKey); windowShown.delete(runKey); }
-        else if (cloak) cloak.show(runKey).catch(() => {});
+        if (cfg.hideWindow) { cloakHide(runKey); windowShown.delete(runKey); send('app:window', { run: runKey, visible: false }); }
+        else if (cloak) cloak.show(runKey).then(() => { windowShown.add(runKey); send('app:window', { run: runKey, visible: true }); }).catch(() => {});
       }
     }
     if ('ocrAuto' in patch) {
@@ -1616,15 +1620,31 @@ function registerIpc() {
     if (!r || !(r.engine || r.loginProc)) return { ok: false, error: '账号未在运行', visible: windowShown.has(runKey) };
     const c = cloakOf();
     if (!c) return { ok: false, error: '仅支持 Windows', visible: false };
-    const show = !windowShown.has(runKey);
+    // 以窗口的真实可见性为准，不再只看内存里的 Set：隐身/显示可能被系统、任务栏或
+    // 守护进程自己改过（比如窗口被最小化后又恢复），Set 一落后按钮就会反过来动作。
+    let visible = windowShown.has(runKey);
+    try {
+      const st = await c.scan(runKey);
+      if (st && st.ok) visible = Number(st.count) > 0;
+    } catch (err) {}
+    const show = !visible;
     let res = null;
     try { res = show ? await c.show(runKey) : await c.hide(runKey); } catch (err) { res = null; }
-    const ok = !!(res && res.ok);
+    let ok = !!(res && res.ok);
     if (ok) {
-      if (show) windowShown.add(runKey);
+      // show 的回复里带 visible=，以它为准；hide 成功就是不可见
+      visible = show ? (res.visible == null ? true : Number(res.visible) > 0) : false;
+      if (visible) windowShown.add(runKey);
       else windowShown.delete(runKey);
+    } else {
+      // 操作失败也别让界面停在猜测状态：再问一次真实可见性
+      try {
+        const st = await c.scan(runKey);
+        if (st && st.ok) visible = Number(st.count) > 0;
+      } catch (err) {}
     }
-    return { ok, visible: windowShown.has(runKey), reason: ok ? '' : (res && res.reason) || 'window-not-found' };
+    send('app:window', { run: runKey, visible });
+    return { ok, visible, reason: ok ? '' : (res && res.reason) || 'window-not-found' };
   });
 
   ipcMain.on('app:input', (e, p) => {
@@ -1951,6 +1971,28 @@ function runSmoke() {
         })()`);
         console.log('[smoke] pet ' + JSON.stringify(petMetrics));
         await shot('smoke-pet.png', petWin);
+        // 断网状态：晕晕的动画 + 等网络文案
+        petWin.webContents.send('pet:status', {
+          state: 'active', count: 1, mood: 'dizzy', items: [{
+            runKey: 'smoke', platform: 'duxingkej', platformLabel: '读行科技', account: '243817330117',
+            phase: 'running', state: 'offline', updatedAt: new Date().toISOString(),
+          }],
+        });
+        await sleep(400);
+        const offline = await petWin.webContents.executeJavaScript(`(() => {
+          const q = (s) => document.querySelector(s);
+          return {
+            mood: document.body.dataset.mood,
+            title: (q('#title') || {}).textContent || '',
+            sub: (q('#sub') || {}).textContent || '',
+            row: (q('.acc-state') || {}).textContent || '',
+            eyes: document.querySelectorAll('.eyes-dizzy .dizzy-eye').length,
+            spin: q('.dizzy-eye') ? getComputedStyle(q('.dizzy-eye')).animationName : '',
+          };
+        })()`);
+        console.log('[smoke] pet-offline ' + JSON.stringify(offline));
+        await shot('smoke-pet-offline.png', petWin);
+        pushPet();
         const poke = await petWin.webContents.executeJavaScript(`(() => { const b = document.getElementById('poke').getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }; })()`);
         petWin.webContents.sendInputEvent({ type: 'mouseDown', x: poke.x, y: poke.y, button: 'left', clickCount: 1 });
         petWin.webContents.sendInputEvent({ type: 'mouseUp', x: poke.x, y: poke.y, button: 'left', clickCount: 1 });

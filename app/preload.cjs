@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('cdas', {
   onFrame: (fn) => ipcRenderer.on('app:frame', (_e, data) => fn(data)),
   onPreview: (fn) => ipcRenderer.on('app:preview', (_e, data) => fn(data)),
   onOcr: (fn) => ipcRenderer.on('app:ocr', (_e, data) => fn(data)),
+  onWindow: (fn) => ipcRenderer.on('app:window', (_e, data) => fn(data)),
   onRefresh: (fn) => ipcRenderer.on('app:refresh', () => fn()),
   ocrRestart: () => ipcRenderer.invoke('ocr:restart'),
 

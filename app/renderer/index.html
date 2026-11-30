@@ -137,7 +137,7 @@
         <div class="pop-row"><label for="style-opacity">透明</label><input id="style-opacity" type="range" min="30" max="100" step="5" value="100"><output id="style-opacity-val">100%</output></div>
       </div>
       <div class="about-card" id="about-card">
-        <div class="about-brand">小兔助手 <span id="about-version">v0.4.2</span></div>
+        <div class="about-brand">小兔助手 <span id="about-version">v0.4.3</span></div>
         <p class="about-line">如果这个项目帮到了你，欢迎请我喝一杯奶茶。打赏完全自愿，不影响任何功能。</p>
         <p class="about-line">该软件完全免费，若付费使用，立即退款投诉。</p>
         <p class="about-line">如有反馈或其他项目需求，欢迎咨询邮箱：<span class="about-mail">2703966790@qq.com</span></p>
@@ -268,6 +268,7 @@
   let frames = {};
   let files = {};
   let windowsVisible = {};
+  let toggleHintUntil = 0;   // 窗口操作失败时，别被每秒的 tick 立刻覆盖掉提示
   let selected = null;
   let editing = null;
   let hasSavedPass = false;
@@ -382,6 +383,8 @@
       if (st.state === 'done') return ['全部完成', 'ok'];
       if (st.state === 'need-login') return ['需要登录', 'danger'];
       if (st.state === 'error') return ['异常', 'danger'];
+      if (st.state === 'offline') return ['等待网络', 'warn'];
+      if (st.state === 'reload') return ['重新加载', 'warn'];
       if (st.state === 'idle') return [st.stopped ? '已停止' : '本轮结束', 'neutral'];
     }
     if (p === 'running' || p === 'starting') return ['运行中', 'ok'];
@@ -408,6 +411,8 @@
       if (st.state === 'course-done') return '课程 100%';
       if (st.state === 'course-partial') return '仍有未达标，下轮继续';
       if (st.state === 'done') return '全部完成';
+      if (st.state === 'offline') return '等待网络中，恢复网络自动继续';
+      if (st.state === 'reload') return '画面卡住，正在重新加载';
       if (st.plan) return '补学 ' + st.plan.index + '/' + st.plan.total + (st.node ? ' · 第 ' + st.node.index + '/' + (st.node.total || '?') + ' 节' : '');
       if (st.node) return '第 ' + st.node.index + '/' + (st.node.total || '?') + ' 节';
       if (st.state === 'course-start' && st.course) return st.course.title;
@@ -695,7 +700,7 @@
     const active = ACTIVE.includes(phaseOf(acc.runKey));
     $('preview-hint').hidden = !(img && active);
     toggle.hidden = !active;
-    toggle.textContent = windowsVisible[acc.runKey] ? '隐藏窗口' : '显示窗口';
+    if (Date.now() >= toggleHintUntil) toggle.textContent = windowsVisible[acc.runKey] ? '隐藏窗口' : '显示窗口';
   }
 
   function tick() {
@@ -710,7 +715,7 @@
       const active = ACTIVE.includes(phaseOf(hit.acc.runKey));
       $('preview-hint').hidden = !(active && !!bestImage(hit.acc.runKey));
       $('window-toggle').hidden = !active;
-      $('window-toggle').textContent = windowsVisible[hit.acc.runKey] ? '隐藏窗口' : '显示窗口';
+      if (Date.now() >= toggleHintUntil) $('window-toggle').textContent = windowsVisible[hit.acc.runKey] ? '隐藏窗口' : '显示窗口';
     }
   }
 
@@ -1062,11 +1067,20 @@
   });
   $('window-toggle').addEventListener('click', async () => {
     if (!selected) return;
-    const r = await window.cdas.windowToggle(selected);
-    if (r.ok) { windowsVisible[selected] = r.visible; renderPreview(); }
+    const btn = $('window-toggle');
+    const keep = selected;
+    btn.disabled = true;
+    let r = null;
+    try { r = await window.cdas.windowToggle(keep); } catch (e) { r = null; }
+    btn.disabled = false;
+    if (keep !== selected) return;
+    if (r && r.ok) { windowsVisible[keep] = !!r.visible; renderPreview(); }
     else {
-      $('window-toggle').textContent = '窗口操作失败';
-      setTimeout(renderPreview, 2000);
+      // 失败时也要给出可读文案，不能让按钮变成空白或停在旧状态
+      btn.textContent = '窗口操作失败，点此重试';
+      btn.title = (r && (r.error || r.reason)) || '窗口可能还没准备好';
+      toggleHintUntil = Date.now() + 2500;
+      setTimeout(() => { btn.title = ''; if (selected === keep) renderPreview(); }, 2500);
     }
   });
 
@@ -1263,6 +1277,12 @@
   window.cdas.onOcr((o) => {
     cfg.ocr = o || {};
     renderOcrChip();
+  });
+  // 窗口显隐以主进程回报为准：系统/任务栏/守护进程改了状态，按钮文案也能跟上
+  window.cdas.onWindow((w) => {
+    if (!w || !w.run) return;
+    windowsVisible[w.run] = !!w.visible;
+    if (w.run === selected) renderPreview();
   });
   window.cdas.onRefresh(() => { refresh(); });
 

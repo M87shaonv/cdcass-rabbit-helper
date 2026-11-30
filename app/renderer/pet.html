@@ -83,7 +83,7 @@
   .stage { position: relative; height: calc(136px * var(--s)); margin-top: calc(2px * var(--s)); display: flex; align-items: flex-end; justify-content: center; }
   svg { width: calc(176px * var(--s)); height: calc(132px * var(--s)); overflow: visible; }
 
-  /* —— 状态动画表：sleep / idle / busy / happy / alert / sad / drag / poke —— */
+  /* —— 状态动画表：sleep / idle / busy / happy / alert / sad / dizzy / drag / poke —— */
   .mascot { transform-origin: 100px 140px; }
   body[data-mood="idle"] .mascot { animation: breathe 4.2s ease-in-out infinite; }
   body[data-mood="sleep"] .mascot { animation: breathe 3.4s ease-in-out infinite; }
@@ -91,6 +91,7 @@
   body[data-mood="happy"] .mascot { animation: bounce 1.15s cubic-bezier(.3, .7, .4, 1.3) infinite; }
   body[data-mood="alert"] .mascot { animation: shake .85s ease-in-out infinite; }
   body[data-mood="sad"] .mascot { animation: droop 3.2s ease-in-out infinite; }
+  body[data-mood="dizzy"] .mascot { animation: dizzyWobble 2.4s ease-in-out infinite; }
   body.dragging .mascot { animation: swing .6s ease-in-out infinite !important; }
   @keyframes breathe { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-1.5px) scale(1.012); } }
   @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3.5px); } }
@@ -98,6 +99,12 @@
   @keyframes shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-2.6deg); } 75% { transform: rotate(2.6deg); } }
   @keyframes droop { 0%, 100% { transform: translateY(1.5px) rotate(-.6deg); } 50% { transform: translateY(2.5px) rotate(.6deg); } }
   @keyframes swing { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-4.5deg); } 70% { transform: rotate(4.5deg); } }
+  /* 等网络：晕乎乎，两只眼睛的螺旋各转各的 */
+  @keyframes dizzyWobble {
+    0%, 100% { transform: rotate(-2.2deg) translateY(.6px); }
+    50% { transform: rotate(2.2deg) translateY(-1.2px); }
+  }
+  @keyframes dizzySpin { 0% { transform: rotate(0); } 100% { transform: rotate(360deg); } }
 
   .shadow { transform-box: fill-box; transform-origin: center; }
   body[data-mood="happy"] .shadow { animation: shadowPulse 1.15s ease-in-out infinite; }
@@ -117,7 +124,9 @@
 
   .eyes { transform-box: fill-box; transform-origin: center; animation: blink 5.4s infinite; }
   .gaze { transform-box: fill-box; transform-origin: center; transform: translate(var(--look-x, 0px), var(--look-y, 0px)); transition: transform .16s ease-out; }
-  .eyes-happy, .eyes-sleep, .eyes-wide, .eyes-sad, .mouth-o, .mouth-frown, .mouth-sleep, .mouth-tongue,
+  .dizzy-eye { transform-box: view-box; transform-origin: 84px 86px; animation: dizzySpin 1.7s linear infinite; }
+  .dizzy-eye-r { transform-origin: 116px 86px; animation-duration: 2.05s; animation-delay: -.45s; }
+  .eyes-happy, .eyes-sleep, .eyes-wide, .eyes-sad, .eyes-dizzy, .mouth-o, .mouth-frown, .mouth-sleep, .mouth-tongue, .mouth-dizzy,
   .sparkles, .alert-mark, .tear, .heart, .zzz, .notes { opacity: 0; }
   body[data-mood="sleep"] .eyes { opacity: 0; }
   body[data-mood="sleep"] .eyes-sleep { opacity: 1; }
@@ -138,6 +147,11 @@
   body[data-mood="sad"] .mouth-smile { opacity: 0; }
   body[data-mood="sad"] .mouth-frown { opacity: 1; }
   body[data-mood="sad"] .tear { opacity: 1; animation: tear 3.2s ease-in-out infinite; }
+  body[data-mood="dizzy"] .eyes { opacity: 0; }
+  body[data-mood="dizzy"] .eyes-dizzy { opacity: 1; }
+  body[data-mood="dizzy"] .mouth-smile { opacity: 0; }
+  body[data-mood="dizzy"] .mouth-o { opacity: 0; }
+  body[data-mood="dizzy"] .mouth-dizzy { opacity: 1; }
   body[data-mood="happy"] .sparkles { opacity: 1; }
   body[data-mood="busy"] .notes { opacity: 1; }
   body[data-mood="sleep"] .zzz { opacity: 1; }
@@ -173,7 +187,7 @@
   .poke:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (prefers-reduced-motion: reduce) {
     .mascot, .ear, .pom, .scarf-tail, .eyes, .shadow, .sparkles g, .zzz text, .notes text,
-    .alert-mark, .tear, .heart, .acc-bar i { animation: none !important; transition: none !important; }
+    .alert-mark, .tear, .heart, .dizzy-eye, .acc-bar i { animation: none !important; transition: none !important; }
   }
 </style>
 </head>
@@ -258,6 +272,10 @@
           <path d="M78 88.5 Q84 83.8 90 88.5"/>
           <path d="M110 88.5 Q116 83.8 122 88.5"/>
         </g>
+        <g class="eyes-dizzy" fill="none" stroke="#3A2E2A" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <g class="dizzy-eye"><path d="M84.45 86.00 L84.56 86.15 L84.61 86.36 L84.58 86.61 L84.45 86.85 L84.24 87.07 L83.94 87.22 L83.57 87.28 L83.17 87.23 L82.77 87.05 L82.42 86.74 L82.15 86.31 L82.01 85.79 L82.02 85.22 L82.20 84.64 L82.55 84.11 L83.06 83.67 L83.70 83.37 L84.43 83.26 L85.20 83.36 L85.95 83.68 L86.61 84.21 L87.11 84.93 L87.41 85.79 L87.47 86.74 L87.26 87.70 L86.79 88.60 L86.06 89.36 L85.12 89.91 L84.04 90.20 L82.88 90.18 L81.74 89.84 L80.70 89.18 L79.86 88.25 L79.28 87.09 L79.03 85.78 L79.15 84.42"/></g>
+          <g class="dizzy-eye dizzy-eye-r"><path d="M116.45 86.00 L116.56 86.15 L116.61 86.36 L116.58 86.61 L116.45 86.85 L116.24 87.07 L115.94 87.22 L115.57 87.28 L115.17 87.23 L114.77 87.05 L114.42 86.74 L114.15 86.31 L114.01 85.79 L114.02 85.22 L114.20 84.64 L114.55 84.11 L115.06 83.67 L115.70 83.37 L116.43 83.26 L117.20 83.36 L117.95 83.68 L118.61 84.21 L119.11 84.93 L119.41 85.79 L119.47 86.74 L119.26 87.70 L118.79 88.60 L118.06 89.36 L117.12 89.91 L116.04 90.20 L114.88 90.18 L113.74 89.84 L112.70 89.18 L111.86 88.25 L111.28 87.09 L111.03 85.78 L111.15 84.42"/></g>
+        </g>
         <ellipse cx="74" cy="95" rx="5.5" ry="3.6" fill="#F09FB3" opacity=".6"/>
         <ellipse cx="126" cy="95" rx="5.5" ry="3.6" fill="#F09FB3" opacity=".6"/>
         <path d="M97.8 91.2 Q100 90 102.2 91.2 Q101 93.6 100 94.4 Q99 93.6 97.8 91.2 Z" fill="#E589A4"/>
@@ -267,6 +285,7 @@
         <ellipse class="mouth-tongue" cx="100" cy="101.6" rx="1.9" ry="1.3" fill="#EE8FA7"/>
         <path class="mouth-frown" d="M96.5 99 Q100 95.6 103.5 99" stroke="#3A2E2A" stroke-width="1.9" fill="none" stroke-linecap="round"/>
         <path class="mouth-sleep" d="M97.5 98 Q100 100 102.5 98" stroke="#3A2E2A" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+        <path class="mouth-dizzy" d="M96.2 98.4 Q98.1 96.4 100 98.4 Q101.9 100.4 103.8 98.4" stroke="#3A2E2A" stroke-width="1.9" fill="none" stroke-linecap="round"/>
 
         <g class="sparkles" fill="#E8B44A">
           <g><path d="M157 55 l1.7 4.3 4.3 1.7 -4.3 1.7 -1.7 4.3 -1.7 -4.3 -4.3 -1.7 4.3 -1.7 Z"/></g>
@@ -329,7 +348,8 @@
     let stateText = '';
     if (n && n.duration) pct = Math.min(100, (n.currentTime / n.duration) * 100);
     else if (course && course.progress != null) pct = Math.min(100, Number(course.progress) || 0);
-    if (it.state === 'captcha') stateText = '等待验证码';
+    if (it.state === 'offline') stateText = '等待网络中';
+    else if (it.state === 'captcha') stateText = '等待验证码';
     else if (it.phase === 'login') stateText = '正在登录';
     else if (it.phase === 'preparing') stateText = '准备中';
     else if (it.phase === 'starting') stateText = '启动中';
@@ -401,10 +421,13 @@
       renderRows([]);
     } else if (active) {
       const alert = items.some((x) => x.phase === 'error' || x.phase === 'need-login' || x.state === 'captcha');
-      titleEl.textContent = alert ? '需要看一下' : '刷课中';
-      subEl.textContent = items.length === 1
-        ? (items[0].platformLabel || '') + (items[0].account ? ' · ' + items[0].account : '')
-        : '多个账号正在学习';
+      const offline = items.some((x) => x.state === 'offline');
+      titleEl.textContent = alert ? '需要看一下' : offline ? '晕晕的' : '刷课中';
+      subEl.textContent = offline
+        ? '等待网络中，恢复网络自动继续'
+        : items.length === 1
+          ? (items[0].platformLabel || '') + (items[0].account ? ' · ' + items[0].account : '')
+          : '多个账号正在学习';
       badgeEl.hidden = false;
       badgeEl.textContent = String(s.count || items.length);
       renderRows(items);

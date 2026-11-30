@@ -48,6 +48,7 @@ public static class Native {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr hWnd, IntPtr rect, IntPtr rgn, uint flags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint param, out RECT rect, uint winIni);
   [DllImport("ole32.dll")] public static extern int CoInitializeEx(IntPtr reserved, uint coInit);
@@ -122,7 +123,17 @@ public static class Native {
       if (title.Length == 0) return true;
       int ex = GetWindowLong(h, -20);
       if (hide) {
-        if (!IsWindowVisible(h) || IsIconic(h)) return true;
+        if (!IsWindowVisible(h)) return true;
+        // 最小化也要处理：以前这里直接 return，结果最小化的窗口留着任务栏按钮，
+        // 用户看到"明明隐身了，任务栏还有个窗口"。最小化时不能挪位置（系统不认），
+        // 但可以打上工具窗口样式 + 删任务栏按钮，效果一样。
+        if (IsIconic(h)) {
+          if ((ex & 0x80) == 0) SetWindowLong(h, -20, (ex | 0x80));
+          if (barAction) BarTab(h, false);
+          if (bar == null) ShowWindow(h, 0);
+          n++;
+          return true;
+        }
         RECT r; GetWindowRect(h, out r);
         long key = h.ToInt64();
         // 已经在屏外且已是工具窗口：只复核任务栏按钮，不再反复挪窗
@@ -139,6 +150,13 @@ public static class Native {
         if ((ex & 0x80) == 0) SetWindowLong(h, -20, (ex | 0x80));
         SetWindowPos(h, IntPtr.Zero, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         if (barAction) BarTab(h, false);
+        // ITaskbarList 起不来时，单靠工具窗口样式不一定能把已有的按钮摘掉：
+        // 用一次 hide/show 逼资源管理器重建按钮（窗口仍在屏外，用户看不到）
+        if (barAction && bar == null) {
+          ShowWindow(h, 0);
+          ShowWindow(h, 4);
+          SetWindowPos(h, IntPtr.Zero, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         n++;
       } else {
         RECT r; GetWindowRect(h, out r);
@@ -156,6 +174,9 @@ public static class Native {
           SetWindowPos(h, IntPtr.Zero, t.Left, t.Top, w, hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         SetForegroundWindow(h);
+        // 窗口之前在屏幕外(-32000)待过，Chromium 会把它当成不可见、停掉合成，
+        // 直接 ShowWindow 常常是一块白板/文字全没。强制重画一次，让页面立刻重新上屏。
+        RedrawWindow(h, IntPtr.Zero, IntPtr.Zero, 0x1 | 0x80 | 0x100 | 0x400); // INVALIDATE|ALLCHILDREN|UPDATENOW|FRAME
         if (IsWindowVisible(h)) n++;
       }
       return true;

@@ -16,7 +16,8 @@
 //   node engine/run-course.mjs duxingkej --courseId=1011342 --planOnly=1
 //   node engine/run-course.mjs duxingkej --courseId=1011342 --limit=2
 import fs from 'node:fs';
-import { resolveSite, profileDir, logsDir, runPaths } from './sites.mjs';
+import net from 'node:net';
+import { resolveSite, profileDir, logsDir, runPaths, siteHost } from './sites.mjs';
 import { launchHeaded } from './lib/browser.mjs';
 import { createCloak } from './lib/winwindow.mjs';
 import { loadState, saveState } from './lib/session.mjs';
@@ -351,6 +352,105 @@ async function startPlayback(pos, muted) {
 }
 
 // 补一个节点：续播 → 播到结尾 → 等 1–3 秒 → 查记录；没达标按新的剩余量再补
+// —— 网络兜底 ——
+// 断网/网络很差时页面会停在"加载失败/一直在转"，<video> 的 currentTime 不再前进。
+// 策略：**不设时限**，一直等到网络真的回来（界面显示「等待网络中，恢复网络自动继续」），
+// 然后重开节点页 → 按学习记录续播，不浪费重试次数，也不判失败。
+const netErrorText = (e) => String((e && e.message) || e || '');
+const NET_WAIT_TEXT = '等待网络中，恢复网络自动继续';
+const NET_RE = /net::|ERR_INTERNET|ERR_NETWORK|ERR_CONNECTION|ERR_NAME|ERR_TIMED|ERR_ADDRESS|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|fetch failed|Timeout|timeout/i;
+const isNetError = (e) => NET_RE.test(netErrorText(e));
+
+// 便宜的在线判断：浏览器自己的在线状态（不发网络请求，2 秒一次也不心疼）
+async function pageOnline() {
+  try {
+    return await page.evaluate(() => navigator.onLine !== false);
+  } catch (e) {
+    return true; // 页面正在导航时 evaluate 会失败，按在线处理，交给后续重试
+  }
+}
+
+// 真实连通性：浏览器说在线也可能是"连着 Wi-Fi 但没出口/被劫持"，再用 TCP 连一次平台 443
+function tcpReachable(host, port = 443, timeout = 4000) {
+  return new Promise((resolve) => {
+    if (!host) return resolve(true);
+    let done = false;
+    let sock = null;
+    const fin = (v) => {
+      if (done) return;
+      done = true;
+      try { if (sock) sock.destroy(); } catch (e) {}
+      resolve(v);
+    };
+    try { sock = net.connect({ host, port }); } catch (e) { return fin(false); }
+    sock.setTimeout(timeout);
+    sock.once('connect', () => fin(true));
+    sock.once('timeout', () => fin(false));
+    sock.once('error', () => fin(false));
+  });
+}
+
+async function onlineNow() {
+  if (!(await pageOnline())) return false;
+  return tcpReachable(siteHost(site.origin));
+}
+
+// 无限等待网络恢复；断网期间持续轮询并把状态刷成 offline（界面上的小兔子会转眼睛）
+async function waitOnline() {
+  if (await onlineNow()) return true;
+  const t0 = Date.now();
+  log('网络已断开，' + NET_WAIT_TEXT);
+  let round = 0;
+  while (!stopping()) {
+    const waited = Math.round((Date.now() - t0) / 1000);
+    writeStatus({ state: 'offline', message: NET_WAIT_TEXT, waitSeconds: waited });
+    await sleep(3000);
+    if (await onlineNow()) {
+      log('网络已恢复（共等 ' + fmtLong((Date.now() - t0) / 1000) + '），继续播放');
+      return true;
+    }
+    round += 1;
+    if (round % 20 === 0) log('仍在等待网络…已等 ' + fmtLong((Date.now() - t0) / 1000));
+  }
+  return false;
+}
+
+// 打开节点页：网络类失败一直等网络重试；其它失败重试 3 次
+async function openNode(target) {
+  let hard = 0;
+  let soft = 0;
+  for (;;) {
+    if (stopping()) return false;
+    if (!(await waitOnline())) return false;
+    try {
+      await page.goto(new URL(target.url, site.origin).href, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      return true;
+    } catch (e) {
+      const msg = netErrorText(e).split('\n')[0].slice(0, 100);
+      if (isNetError(e)) {
+        soft += 1;
+        // 网络"在线"但页面一直打不开（域名/证书/平台挂了）：连续 20 次就放弃本节，别无限转
+        if (soft > 20) { log('节点页连续 ' + soft + ' 次打不开（' + msg + '），先跳过本节'); return false; }
+        log('打开节点页失败（' + msg + '），等网络恢复后重试');
+        if (!(await waitOnline())) return false;
+        await sleep(2000);
+        continue;
+      }
+      hard += 1;
+      log('打开节点页失败（' + msg + '）' + (hard < 3 ? '，' + Math.round(3 * hard) + ' 秒后重试' : '，先放弃'));
+      if (hard >= 3) return false;
+      await sleep(3000 * hard);
+    }
+  }
+}
+
+async function waitVideoReady(timeout = 25000) {
+  return page.waitForFunction(() => {
+    const v = document.querySelector('video');
+    return v && (v.readyState >= 1 || (isFinite(v.duration) && v.duration > 1));
+  }, { timeout }).then(() => true).catch(() => false);
+}
+
 async function playNode(course, item, planInfo, ocr) {
   let target = item;
   let attempt = 0;
@@ -362,16 +462,24 @@ async function playNode(course, item, planInfo, ocr) {
       `时长 ${fmt(target.videoSeconds)} · 已计 ${fmt(target.studiedSeconds)} · ` +
       `剩余 ${fmt(target.remaining)} · 从 ${fmt(pos)} 开始` + (attempt ? `（第 ${attempt + 1} 次补）` : ''));
 
-    await page.goto(new URL(target.url, site.origin).href, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    let opened = await openNode(target);
+    if (!opened) {
+      log('节点页打不开（网络异常），本节先跳过，稍后重试');
+      return { ok: false, item: target, network: true };
+    }
     // 页面可能先弹"其他视频页面已打开"之类提示，关掉不影响播放
     await page.evaluate(() => { for (const el of document.querySelectorAll('.layui-layer-close')) { try { el.click(); } catch (e) {} } }).catch(() => {});
-    const ready = await page.waitForFunction(() => {
-      const v = document.querySelector('video');
-      return v && (v.readyState >= 1 || (isFinite(v.duration) && v.duration > 1));
-    }, { timeout: 25000 }).then(() => true).catch(() => false);
+    let ready = await waitVideoReady();
     if (!ready) {
-      log('节点页视频未就绪，跳过该节点');
-      return { ok: false, item: target };
+      // 网络抖动时视频元素常常晚几秒才就绪，重开一次再等，别一上来就判死
+      log('视频未就绪，重新打开本节再等一次');
+      await sleep(rand(1500, 3000));
+      opened = await openNode(target);
+      if (opened) ready = await waitVideoReady(20000);
+    }
+    if (!ready) {
+      log('节点页视频始终未就绪（可能是网络或平台问题），先跳过该节点');
+      return { ok: false, item: target, network: true };
     }
     await sleep(rand(800, 1800));
     // 记录里 videoDuration 偶尔是 00:00（平台漏填），以页面真实时长为准；续播点也不能太贴近结尾，
@@ -395,6 +503,10 @@ async function playNode(course, item, planInfo, ocr) {
     let lastSig = '';
     let lastLog = 0;
     let timedOut = false;
+    let lastT = -1;              // 上一次观察到的播放位置
+    let lastAdvanceAt = Date.now(); // 上次前进的时间
+    let stallReloads = 0;
+    let noVideoSince = 0;        // 页面上已经找不到 <video> 的时间（断网错误页 / 被踢回列表）
     while (true) {
       if (stopping()) return { stopped: true };
       await sleep(2000);
@@ -403,7 +515,23 @@ async function playNode(course, item, planInfo, ocr) {
         return { needLogin: true };
       }
       const st = await readNode(page);
-      if (!st) continue;
+      if (!st) {
+        // 页面上没有视频（断网错误页 / 被平台踢回列表）：不能干等，15 秒后按"卡住"处理
+        if (!noVideoSince) noVideoSince = Date.now();
+        if (Date.now() - noVideoSince > 15000) {
+          if (!(await onlineNow())) {
+            writeStatus({ state: 'offline', message: NET_WAIT_TEXT, course: statusCourse(course), plan: planInfo });
+            if (!(await waitOnline())) return { stopped: true };
+            noVideoSince = 0;
+            lastAdvanceAt = Date.now();
+            continue;
+          }
+          log('页面上找不到视频（可能停在错误页），重新打开本节');
+          return { ok: false, item: target, network: true };
+        }
+        continue;
+      }
+      noVideoSince = 0;
       const sig = [st.captcha ? 1 : 0, st.nodeId, st.index, Math.floor(st.currentTime / 2), st.paused ? 1 : 0, st.ended ? 1 : 0].join('|');
       if (sig !== lastSig) {
         lastSig = sig;
@@ -428,6 +556,54 @@ async function playNode(course, item, planInfo, ocr) {
       }
       capTried = 0;
       capHinted = false;
+      // 播放位置有没有真的前进：断网/加载失败时页面看着在"播放"，时间却不动，
+      // 以前只能等到节点预算耗尽（视频时长 +150 秒）才退出，表现就是卡死在那一个界面。
+      if (st.currentTime > lastT + 0.4) { lastT = st.currentTime; lastAdvanceAt = Date.now(); }
+      const stalled = st.captcha || st.ended ? 0 : Date.now() - lastAdvanceAt;
+      // 断网早点亮出来：12 秒不动 + 浏览器说自己离线，就先切到"等网络"，别等满 45 秒
+      if (stalled > 12000 && stalled < 45000 && !(await pageOnline())) {
+        writeStatus({ state: 'offline', message: NET_WAIT_TEXT, course: statusCourse(course), node: st, plan: planInfo });
+      }
+      if (stalled > 45000) {
+        // 先分清是"断网"还是"视频本身卡住"：断网就一直等网络，不消耗重开次数
+        if (!(await onlineNow())) {
+          writeStatus({ state: 'offline', message: NET_WAIT_TEXT, course: statusCourse(course), node: st, plan: planInfo });
+          if (!(await waitOnline())) return { stopped: true };
+          lastAdvanceAt = Date.now();
+          lastT = st.currentTime;
+          log('网络已恢复，重新打开本节并按学习记录续播');
+        } else {
+          stallReloads += 1;
+          if (stallReloads > 3) {
+            log('本节连续 ' + (stallReloads - 1) + ' 次重开仍无进展，先跳过（下轮再补）');
+            return { ok: false, item: target, stall: true };
+          }
+          log('本节 45 秒没有前进（视频加载失败或平台卡顿），第 ' + stallReloads + ' 次重开');
+        }
+        writeStatus({ state: 'reload', message: '画面卡住，正在重新加载本节', plan: planInfo });
+        // 回到学习记录核对真实进度：可能平台已经算上了，避免重看一遍
+        let fresh2 = null;
+        try { fresh2 = await fetchNodeRecord(page, course.courseId, target.nodeId, target.name); }
+        catch (e) { log('查询学习记录失败：' + netErrorText(e).split('\n')[0].slice(0, 80)); }
+        if (fresh2) {
+          if (fresh2.done) {
+            log('  记录显示本节已达标，直接算完成');
+            return { ok: true, item: fresh2 };
+          }
+          target = fresh2;
+        }
+        const again = await openNode(target);
+        if (!again) { lastAdvanceAt = Date.now(); continue; }
+        await page.evaluate(() => { for (const el of document.querySelectorAll('.layui-layer-close')) { try { el.click(); } catch (e) {} } }).catch(() => {});
+        await waitVideoReady(20000);
+        const resume = Math.max(0, resumePosition(target) - 2);
+        log('  从 ' + fmt(resume) + ' 继续（按学习记录 ' + fmt(target.studiedSeconds) + '）');
+        await startPlayback(resume, desktopCfg.muted);
+        lastT = resume;
+        lastAdvanceAt = Date.now();
+        await persistSession(false);
+        continue;
+      }
       if (st.ended) break;
       if (st.duration && st.currentTime >= st.duration - 0.3) break;
       if (st.paused && !st.ended) {
@@ -491,12 +667,28 @@ async function legacyCourse(course, ocr) {
     await startPlayback(0, desktopCfg.muted);
     let lastResume = Date.now();
     let end = false;
+    let nullReads = 0;
     while (!end) {
       if (stopping()) return 'stopped';
       await sleep(2500);
       if (page.url().includes('/user/login')) return 'needLogin';
       const st = await readNode(page);
-      if (!st) continue;
+      if (!st) {
+        // 页面没有视频（断网错误页）：等网络；网络是好的就换下一个节点，别死等
+        nullReads += 1;
+        if (nullReads >= 8) {
+          nullReads = 0;
+          if (!(await onlineNow())) {
+            writeStatus({ state: 'offline', message: NET_WAIT_TEXT });
+            if (!(await waitOnline())) return 'stopped';
+          } else {
+            log('连播：页面上没有视频，跳过这个节点');
+            end = true;
+          }
+        }
+        continue;
+      }
+      nullReads = 0;
       if (st.captcha) {
         if (ocr.ok && st.captcha.type !== 'other') await solveCaptcha(page);
         else log('验证码需要人工处理（可在预览里直接输入）');
@@ -538,8 +730,23 @@ function statusCourse(course) {  if (!course) return null;
 }
 
 try {
-  // 登录态检查
-  await page.goto(site.origin + '/user/index?kind=run', { waitUntil: 'domcontentloaded', timeout: 45000 });
+  // 登录态检查：开机没网不报错退出，一直等网络回来再进（状态显示"等待网络中，恢复网络自动继续"）
+  const bootUrl = site.origin + '/user/index?kind=run';
+  for (let i = 0; ; i++) {
+    if (stopping()) throw Object.assign(new Error('已停止'), { stopped: true });
+    try {
+      await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      break;
+    } catch (e) {
+      const msg = netErrorText(e).split('\n')[0].slice(0, 100);
+      const netish = isNetError(e);
+      log('打开平台首页失败（' + msg + '）' + (netish ? '，等网络恢复后重试' : i < 2 ? '，稍后重试' : '，先放弃'));
+      if (!netish && i >= 2) throw e;
+      if (i >= 30) throw e;   // 网络一直在"在线"但平台打不开（域名/证书），别无限转
+      if (netish && !(await waitOnline())) throw Object.assign(new Error('已停止'), { stopped: true });
+      await sleep(netish ? 1500 : 3000 * (i + 1));
+    }
+  }
   if (page.url().includes('/user/login')) {
     log('未登录，请先在客户端里登录');
     writeStatus({ state: 'need-login' });
@@ -568,6 +775,7 @@ try {
   let needLogin = false;
   let settingStop = false;      // 用户关了「自动下一节」：补完一节就收工
   const recordState = new Map();   // courseId -> { done, total }
+  const netFails = new Map();      // courseId -> 记录接口连续网络失败次数（兜底用，别无限重来）
 
   for (let qi = 0; qi < queue.length; qi++) {
     const course = queue[qi];
@@ -579,15 +787,48 @@ try {
     log('进入课程：《' + course.title + '》（卡片 ' + course.progress + '%）');
 
     let rec = null;
-    try { rec = await fetchCourseRecord(page, course.courseId); }
-    catch (e) {
-      log('读取学习记录失败：' + (e && e.message || e));
-      writeStatus({ state: 'error', message: String(e && e.message || e) });
+    let recErr = null;
+    let netRetries = 0;
+    // 记录接口也会被网络抖动打断：网络类失败不算重试次数，一直等网络；
+    // 接口本身不可用（平台改版之类）才退回页面连播
+    for (let i = 0; i < 3 && !rec; i++) {
+      if (stopping()) { stopped = true; break; }
+      if (!(await waitOnline())) break;
+      try { rec = await fetchCourseRecord(page, course.courseId); }
+      catch (e) {
+        recErr = e;
+        const msg = netErrorText(e).split('\n')[0].slice(0, 100);
+        if (isNetError(e) && netRetries < 20) {
+          netRetries += 1;
+          log('读取学习记录失败（' + msg + '），等网络恢复后重试');
+          i -= 1;                    // 网络问题不消耗重试次数
+          if (!(await waitOnline())) break;
+          await sleep(1000);
+        } else {
+          log('读取学习记录失败（' + msg + '）' + (i < 2 ? '，稍后重试' : ''));
+          if (i < 2) await sleep(3000 * (i + 1));
+        }
+      }
+    }
+    if (stopped) break;
+    if (!rec) {
+      const raw = netErrorText(recErr);
+      const nf = (netFails.get(course.courseId) || 0) + 1;
+      netFails.set(course.courseId, nf);
+      // 网络类而且还没超过上限：等网络恢复后重来；超过上限说明平台本身有问题，退回连播
+      const looksNetwork = isNetError(recErr) && nf <= 5;
+      writeStatus({ state: looksNetwork ? 'offline' : 'error', message: looksNetwork ? NET_WAIT_TEXT : raw.slice(0, 160) });
+      if (looksNetwork) {
+        log('学习记录读取受网络影响（第 ' + nf + ' 次），等网络恢复后重试本课程');
+        if (!(await waitOnline())) { stopped = true; break; }
+        continue;
+      }
       const fb = await legacyCourse(course, ocr);
       if (fb === 'needLogin') { needLogin = true; break; }
       if (fb === 'stopped') { stopped = true; break; }
       continue;
     }
+    netFails.delete(course.courseId);
     let items = rec.list;
     let sum = summarize(items);
     recordState.set(course.courseId, { done: sum.done, total: sum.total });
@@ -639,7 +880,12 @@ try {
         }
       } catch (e) {}
       const info = { index: i + 1, total: pending.length, remaining: item.remaining };
-      const r = await playNode(course, item, info, ocr);
+      let r = await playNode(course, item, info, ocr);
+      // 断网导致本节没播成：网络回来后补一次，不直接算失败
+      if (!r.ok && r.network && !r.stopped && !r.needLogin && !stopping()) {
+        log('网络原因没播成，等网络恢复后重试本节');
+        if (await waitOnline()) r = await playNode(course, item, info, ocr);
+      }
       if (r.needLogin) { needLogin = true; break; }
       if (r.stopped) { stopped = true; break; }
       if (r.ok) {
@@ -692,8 +938,13 @@ try {
     process.exitCode = 3;
   }
 } catch (e) {
-  log('运行异常：' + (e && e.message || e));
-  writeStatus({ state: 'error', message: String(e && e.message || e) });
+  if (e && e.stopped) {
+    log('已停止');
+    writeStatus({ state: 'idle', stopped: true });
+  } else {
+    log('运行异常：' + (e && e.message || e));
+    writeStatus({ state: 'error', message: String(e && e.message || e) });
+  }
 } finally {
   try { await persistSession(true); } catch (e) {}
   try { if (live && live.stop) live.stop(); } catch (e) {}
