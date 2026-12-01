@@ -47,6 +47,23 @@ export async function httpLogin(client, opts = {}) {
   const page = await client.get('/user/login', { referer: '' });
   if (!page.status) return { ok: false, reason: 'network', message: '打不开登录页' };
 
+  // 先不带验证码试一次：有的部署确实不需要；需要的话服务端会明确回“请填写验证码”，
+  // 再切到 OCR 流程。这样两种登录页都不用猜 HTML 里有没有 code 字段
+  // （这套平台的验证码是 JS 后来插进去的，页面源码里根本搜不到）。
+  const probe = await client.postForm('/user/login', { username: user, password: pass, redirect: '' }, {
+    referer: client.origin + '/user/login', timeout: 25000,
+  });
+  if (probe.status) {
+    const pc = classify(probe);
+    if (pc.kind === 'ok') return { ok: true, tries: 1, json: pc.json || null };
+    if (pc.kind === 'credentials') {
+      log('账号或密码不正确：' + pc.message);
+      return { ok: false, reason: 'credentials', message: pc.message };
+    }
+    if (pc.kind !== 'captcha') return { ok: false, reason: 'login-failed', message: pc.message || '登录未通过' };
+    log('登录需要验证码，改用验证码重试');
+  }
+
   let lastMessage = '';
   for (let i = 1; i <= maxTries; i++) {
     const cap = await fetchCaptcha(client);

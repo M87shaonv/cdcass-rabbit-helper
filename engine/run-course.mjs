@@ -168,9 +168,21 @@ page.on('request', (req) => {
     if (studyPosts <= 3 || studyPosts % 20 === 0) log('学时上报 #' + studyPosts + ' ' + (req.postData() || '').slice(0, 80));
   }
 });
+// 自动化动作计数：界面「自动登录 / 自动下一节 / 自动验证码 / 自动模拟」直接读它
+const autoStats = { login: 0, next: 0, code: 0, sim: 0 };
+let lastStatus = null;
 const writeStatus = (obj) => {
-  try { fs.writeFileSync(statusFile, JSON.stringify(Object.assign({ updatedAt: new Date().toISOString(), profile: profileName }, obj), null, 2)); } catch (e) {}
+  lastStatus = Object.assign({ updatedAt: new Date().toISOString(), profile: profileName }, obj, { auto: Object.assign({}, autoStats) });
+  try { fs.writeFileSync(statusFile, JSON.stringify(lastStatus, null, 2)); } catch (e) {}
 };
+// 计数变了就立刻重写一次状态文件，界面不用等下一轮播放刷新
+function bumpAuto(k) {
+  if (!(k in autoStats)) return;
+  autoStats[k] += 1;
+  if (!lastStatus) return;
+  lastStatus.auto = Object.assign({}, autoStats);
+  try { fs.writeFileSync(statusFile, JSON.stringify(lastStatus, null, 2)); } catch (e) {}
+}
 
 // —— 学习记录实时快照 ——
 // 引擎本来就在按「学习记录」核对进度，这里把读到的课程记录顺手写到磁盘，
@@ -192,6 +204,7 @@ function snapshotCourse(course, rec) {
     progress: Math.round(n.progress * 1000) / 10,
   }));
   const sum = summarize(rec.list);
+  const learned = nodes.reduce((a, n) => a + (n.videoSeconds ? Math.min(n.studiedSeconds, n.videoSeconds) : 0), 0);
   return {
     courseId: String(course.courseId),
     title: course.title,
@@ -203,6 +216,7 @@ function snapshotCourse(course, rec) {
     unlearned: sum.unlearned,
     remaining: sum.remaining,
     totalSeconds: sum.totalSeconds,
+    learnedSeconds: learned,
     percent: sum.total ? Math.round((sum.done / sum.total) * 1000) / 10 : 0,
     complete: sum.total > 0 && sum.done === sum.total,
     nodes,
@@ -345,6 +359,7 @@ async function recoverSession(why, ocr) {
     return false;
   }
   log('自动重新登录成功，继续刷课');
+  bumpAuto('login');
   await persistSession(true);
   return true;
 }
@@ -443,6 +458,7 @@ async function solveCaptcha(p) {
   await sleep(rand(120, 280));
   await p.locator('[data-cdas-submit="1"]').first().click({ timeout: 4000 }).catch(() => {});
   await sleep(rand(700, 1300));
+  bumpAuto('code');
   return true;
 }
 
@@ -766,6 +782,8 @@ async function playNode(course, item, planInfo, ocr) {
     let lastAdvanceAt = Date.now(); // 上次前进的时间
     let stallReloads = 0;
     let noVideoSince = 0;        // 页面上已经找不到 <video> 的时间（断网错误页 / 被踢回列表）
+    let lastSimAt = Date.now();  // 上次「像人一样动一下」的时间
+    let simNext = rand(45, 95) * 1000;
     while (true) {
       if (stopping()) return { stopped: true };
       await sleep(2000);
@@ -867,6 +885,21 @@ async function playNode(course, item, planInfo, ocr) {
       }
       capTried = 0;
       capHinted = false;
+      // 像人一样动一下：隔一分钟上下轻轻滚一小段、鼠标挪两下再滚回来，
+      // 长时间鼠标一动不动太像脚本（改回原位，不影响播放器定位）
+      if (st && Date.now() - lastSimAt > simNext) {
+        lastSimAt = Date.now();
+        simNext = rand(45, 95) * 1000;
+        try {
+          const dy = Math.round(rand(60, 140)) * (Math.random() < 0.5 ? -1 : 1);
+          const vp = page.viewportSize() || { width: 1360, height: 860 };
+          await page.mouse.move(Math.round(rand(80, Math.max(160, vp.width - 80))), Math.round(rand(80, Math.max(200, vp.height - 220))), { steps: 4 });
+          await page.mouse.wheel(0, dy);
+          await sleep(rand(900, 1800));
+          await page.mouse.wheel(0, -dy);
+          bumpAuto('sim');
+        } catch (e) {}
+      }
       // 播放位置有没有真的前进：断网/加载失败时页面看着在"播放"，时间却不动，
       // 以前只能等到节点预算耗尽（视频时长 +150 秒）才退出，表现就是卡死在那一个界面。
       if (st.currentTime > lastT + 0.4) { lastT = st.currentTime; lastAdvanceAt = Date.now(); }
@@ -1292,6 +1325,7 @@ try {
         if (r.stopped) { stopped = true; break; }
         if (r.ok) {
           doneCount += 1;
+          bumpAuto('next');
           const s = recordState.get(course.courseId) || { done: 0, total: pending.length };
           s.done += 1;
           recordState.set(course.courseId, s);

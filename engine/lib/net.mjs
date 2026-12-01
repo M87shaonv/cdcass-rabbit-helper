@@ -55,29 +55,50 @@ function applySetCookies(cookies, lines, url) {
     const name = pair.slice(0, i).trim();
     const value = pair.slice(i + 1).trim();
     if (!name) continue;
-    let domain = host;
+    let domainAttr = '';
     let path = '/';
     let expires = -1;
+    let httpOnly = false;
+    // 默认跟随请求协议：https 下发的 cookie 就是 secure 的
+    let secure = /^https:/i.test(url);
+    let sameSite = 'Lax';
     for (const a of parts) {
       const j = a.indexOf('=');
       const k = (j < 0 ? a : a.slice(0, j)).trim().toLowerCase();
       const v = j < 0 ? '' : a.slice(j + 1).trim();
-      if (k === 'domain' && v) domain = v.replace(/^\./, '').toLowerCase();
+      if (k === 'domain' && v) domainAttr = v.toLowerCase();
       else if (k === 'path' && v) path = v;
       else if (k === 'max-age' && v) expires = Math.floor(Date.now() / 1000) + (Number(v) || 0);
       else if (k === 'expires' && v && expires < 0) {
         const t = Date.parse(v);
         if (Number.isFinite(t)) expires = Math.floor(t / 1000);
+      } else if (k === 'httponly') httpOnly = true;
+      else if (k === 'secure') secure = true;
+      else if (k === 'samesite' && v) {
+        const v2 = v.toLowerCase();
+        sameSite = v2 === 'strict' ? 'Strict' : v2 === 'none' ? 'None' : 'Lax';
       }
     }
+    // 服务端给的是父域（domain=duxingkej.com）时必须存成 .duxingkej.com：
+    // Playwright / 浏览器把不带点的 domain 当 host-only，cdcas 子域就不会带上这条登录态。
+    const hostLower = host.toLowerCase();
+    const cleanDomain = domainAttr ? domainAttr.replace(/^\./, '') : '';
+    const savedDomain = !cleanDomain
+      ? hostLower
+      : (cleanDomain === hostLower ? cleanDomain : '.' + cleanDomain);
     const hit = cookies.find((c) => c.name === name
-      && String(c.domain || '').replace(/^\./, '').toLowerCase() === domain
+      && String(c.domain || '').replace(/^\./, '').toLowerCase() === (cleanDomain || hostLower)
       && (c.path || '/') === path);
     if (hit) {
       hit.value = value;
       hit.expires = expires;
+      hit.domain = savedDomain;
+      hit.httpOnly = httpOnly;
+      hit.secure = secure;
+      hit.sameSite = sameSite;
     } else {
-      cookies.push({ name, value, domain, path, expires, httpOnly: true, secure: true, sameSite: 'Lax' });
+      // 属性照服务端原样留下：写回快照后浏览器 addCookies 才能正确复用这条登录态
+      cookies.push({ name, value, domain: savedDomain, path, expires, httpOnly, secure, sameSite });
     }
   }
 }

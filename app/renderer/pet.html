@@ -350,6 +350,20 @@
     let stateText = '';
     if (n && n.duration) pct = Math.min(100, (n.currentTime / n.duration) * 100);
     else if (course && course.progress != null) pct = Math.min(100, Number(course.progress) || 0);
+    if (it.phase === 'exam') {
+      const ex = it.exam || {};
+      if (ex.submitted) stateText = '考试已交卷';
+      else if (ex.total) stateText = '作答 ' + (ex.done || 0) + '/' + ex.total + ' 题';
+      else if (ex.phase === 'error') stateText = '考试窗口需要看一下';
+      else stateText = '正在进入考试';
+      pct = ex.total ? Math.round(((ex.done || 0) / ex.total) * 100) : 0;
+      return {
+        name: shortPlatform(it.platformLabel) + (it.account ? ' ' + it.account : ''),
+        pct,
+        state: stateText,
+        alert: ex.phase === 'error',
+      };
+    }
     if (it.state === 'offline') stateText = '等待网络中';
     else if (it.state === 'relogin') stateText = '登录失效，自动重登中';
     else if (it.state === 'captcha') stateText = '等待验证码';
@@ -426,7 +440,8 @@
       const alert = items.some((x) => x.phase === 'error' || x.phase === 'need-login' || x.state === 'captcha');
       const offline = items.some((x) => x.state === 'offline');
       const relogin = items.some((x) => x.state === 'relogin');
-      titleEl.textContent = alert ? '需要看一下' : offline ? '晕晕的' : relogin ? '重新登录中' : '刷课中';
+      const examining = items.some((x) => x.phase === 'exam');
+      titleEl.textContent = alert ? '需要看一下' : offline ? '晕晕的' : relogin ? '重新登录中' : examining ? '考试中' : '刷课中';
       subEl.textContent = offline
         ? '等待网络中，恢复网络自动继续'
         : relogin

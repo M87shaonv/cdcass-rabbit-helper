@@ -101,6 +101,11 @@ async function collectExams(client, courses) {
           referer: site.origin + '/user/node?nodeId=' + entry,
         });
         const card = r.status ? parseExamCard(r.text) : null;
+        // 目录里「考试」分组可能挂着章节节点：不是考试页（没有考试入口）就跳过，别在面板里充数
+        if (!card && !/\/user\/exam\?/.test(String(r.text || ''))) {
+          log('《' + c.title + '》' + n.text + ' 不是考试节点，跳过');
+          continue;
+        }
         exams.push({
           platform: site.key,
           courseId: c.courseId,
@@ -113,6 +118,7 @@ async function collectExams(client, courses) {
           startText: (card && card.startText) || '',
           endText: (card && card.endText) || '',
           score: (card && card.score) || '',
+          grade: (card && card.grade) || '',
           status: (card && card.status) || 'unknown',
           statusText: (card && card.statusText) || '',
         });

@@ -37,6 +37,16 @@ contextBridge.exposeInMainWorld('cdas', {
   onExamsState: (fn) => ipcRenderer.on('exams:state', (_e, data) => fn(data)),
   onExamsError: (fn) => ipcRenderer.on('exams:error', (_e, data) => fn(data)),
 
+  examStart: (payload) => ipcRenderer.invoke('exam:start', payload),
+  examCmd: (payload) => ipcRenderer.invoke('exam:cmd', payload),
+  examStop: (runKey) => ipcRenderer.invoke('exam:stop', { runKey }),
+  examList: () => ipcRenderer.invoke('exam:list'),
+  onExamState: (fn) => ipcRenderer.on('exam:state', (_e, data) => fn(data)),
+
+  aiSave: (payload) => ipcRenderer.invoke('ai:save', payload),
+  aiTest: (payload) => ipcRenderer.invoke('ai:test', payload),
+  aiReveal: () => ipcRenderer.invoke('ai:reveal'),
+
   petState: () => ipcRenderer.invoke('pet:state'),
   petToggle: () => ipcRenderer.invoke('pet:toggle'),
   onPetStatus: (fn) => ipcRenderer.on('pet:status', (_e, data) => fn(data)),

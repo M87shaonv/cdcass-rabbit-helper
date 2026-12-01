@@ -19,6 +19,9 @@ const TARGET_FPS = clampNum(process.env.CDCAS_PREVIEW_FPS, 5, 60, 60);
 const PERIOD = 1000 / TARGET_FPS;   // 每帧时间预算（相位累加，不按墙钟硬切）
 const QUALITY = clampNum(process.env.CDCAS_PREVIEW_Q, 30, 90, 58);
 const MAX_W = clampNum(process.env.CDCAS_PREVIEW_W, 640, 1920, 1152);
+// viewport 没锁定时（真实窗口大小）viewportSize() 是 null，用调用方量出来的尺寸兜底，
+// 否则按 1280x800 缩放，画面会糊、预览上的点击坐标也会偏。
+let fallbackVp = null;
 
 function keyCombo(m) {
   const mods = [];
@@ -35,13 +38,28 @@ function buttonOf(m) {
   return m.button === 2 ? 'right' : (m.button === 1 ? 'middle' : 'left');
 }
 
+// 归一化坐标换算成页面坐标用的尺寸。
+// 不能用启动时量到的尺寸：窗口被拉伸、最大化、全屏（F11）之后 innerWidth/innerHeight 都会变，
+// 拿旧值换算就会整体偏移——越靠右下偏得越多。所以每次输入现问一次页面。
+async function pageSize(page) {
+  const s = await page.evaluate(() => ({
+    w: Math.round(window.innerWidth || 0),
+    h: Math.round(window.innerHeight || 0),
+  })).catch(() => null);
+  if (s && s.w > 100 && s.h > 100) return s;
+  const vp = page.viewportSize();
+  if (vp && vp.width > 100) return { w: vp.width, h: vp.height };
+  return fallbackVp || { w: 1280, h: 800 };
+}
+
 async function applyInput(page, m) {
   if (!page || page.isClosed()) return;
-  const vp = page.viewportSize() || { width: 1280, height: 800 };
   const nx = Math.min(1, Math.max(0, Number(m.x) || 0));
   const ny = Math.min(1, Math.max(0, Number(m.y) || 0));
-  const x = nx * vp.width;
-  const y = ny * vp.height;
+  const vp = await pageSize(page);
+  // 落在最右/最下一像素之外时浏览器会忽略，先夹到可点范围内
+  const x = Math.min(nx * vp.w, vp.w - 1);
+  const y = Math.min(ny * vp.h, vp.h - 1);
   const quiet = (p) => p.catch(() => {});
   switch (m.type) {
     case 'down':
@@ -119,6 +137,9 @@ export function attachInput(getPage, opts = {}) {
 }
 
 export async function startLive(page, siteKey, log = () => {}, opts = {}) {
+  if (Number(opts.width) > 320 && Number(opts.height) > 240) {
+    fallbackVp = { width: Math.round(Number(opts.width)), height: Math.round(Number(opts.height)) };
+  }
   let cdp = null;
   let paused = false;
   let screencastOn = false;
@@ -126,7 +147,7 @@ export async function startLive(page, siteKey, log = () => {}, opts = {}) {
   let lastAt = Date.now();
   let blocked = false;          // stdout 背压：先丢帧，等 drain 再继续
   let sent = 0;
-  const vp0 = page.viewportSize() || { width: 1280, height: 800 };
+  const vp0 = page.viewportSize() || fallbackVp || { width: 1280, height: 800 };
   const outW = Math.min(vp0.width, MAX_W);
   const scale = outW / vp0.width;
   const castOpts = {
@@ -140,6 +161,10 @@ export async function startLive(page, siteKey, log = () => {}, opts = {}) {
     if (!cdp || screencastOn) return;
     try { await cdp.send('Page.startScreencast', castOpts); screencastOn = true; } catch (e) {}
   };
+  // 帧行手工拼，不走 JSON.stringify：base64 一帧几十 KB，
+  // stringify 会把它整个再扫一遍，白费一次内存带宽
+  const keyJson = JSON.stringify(String(siteKey || ''));
+  const frameLine = (w, h, b64) => '{"key":' + keyJson + ',"w":' + w + ',"h":' + h + ',"b64":"' + b64 + '"}\n';
   const stopCast = async () => {
     if (!cdp || !screencastOn) return;
     try { await cdp.send('Page.stopScreencast'); } catch (e) {}
@@ -176,15 +201,10 @@ export async function startLive(page, siteKey, log = () => {}, opts = {}) {
       if (acc < PERIOD) return;
       acc = Math.min(acc - PERIOD, PERIOD);
       // 坐标换算要用视口尺寸（CDP 的 deviceWidth/Height 是屏幕尺寸，不能用）
-      const vp = page.viewportSize() || { width: 1280, height: 800 };
+      const vp = page.viewportSize() || fallbackVp || { width: 1280, height: 800 };
       let ok = true;
       try {
-        ok = process.stdout.write('@@frame ' + JSON.stringify({
-          key: siteKey,
-          w: vp.width,
-          h: vp.height,
-          b64: f.data,
-        }) + '\n');
+        ok = process.stdout.write('@@frame ' + frameLine(vp.width, vp.height, f.data));
       } catch (e) { ok = false; }
       if (!ok) blocked = true;
       sent += 1;
@@ -200,12 +220,10 @@ export async function startLive(page, siteKey, log = () => {}, opts = {}) {
       shooting = true;
       try {
         if (!page || page.isClosed()) return;
-        const buf = await page.screenshot({ type: 'jpeg', quality: Math.min(QUALITY, 55), animations: 'disabled', caret: 'hide' });
-        const vp = page.viewportSize() || { width: 1280, height: 800 };
+        const buf = await page.screenshot({ type: 'jpeg', quality: Math.min(QUALITY, 70), animations: 'disabled', caret: 'hide' });
+        const vp = page.viewportSize() || fallbackVp || { width: 1280, height: 800 };
         lastAt = Date.now();
-        process.stdout.write('@@frame ' + JSON.stringify({
-          key: siteKey, w: vp.width, h: vp.height, b64: buf.toString('base64'),
-        }) + '\n');
+        process.stdout.write('@@frame ' + frameLine(vp.width, vp.height, buf.toString('base64')));
       } catch (e) {
       } finally {
         shooting = false;

@@ -151,8 +151,14 @@ main {
   background-size: 20px 20px;
 }
 .stage.has-media { background: #2a2428; border-color: #3a3034; }
-.stage img, .stage canvas {
+.stage img {
   display: block; width: 100%; height: 100%; object-fit: contain;
+  user-select: none; -webkit-user-drag: none; touch-action: none; cursor: default;
+}
+/* canvas 不吃 object-fit：宽高给 100% 会把画面拉伸，坐标就和看到的对不上。
+   让它按内部像素等比缩到容器内，看到的就是整块画面。 */
+.stage canvas {
+  display: block; max-width: 100%; max-height: 100%; width: auto; height: auto;
   user-select: none; -webkit-user-drag: none; touch-action: none; cursor: default;
 }
 /* canvas 版本：60fps 时不再每帧替换 <img src> 触发布局 */
@@ -686,7 +692,7 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(20
 }
 .records-domain {
   position: relative;
-  padding: 8px 10px; margin-bottom: 2px;
+  padding: 8px 10px 34px; margin-bottom: 2px;
   border: 1px solid transparent; border-radius: 9px;
   cursor: pointer;
   transition: background .14s ease, border-color .14s ease;
@@ -714,14 +720,16 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(20
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .records-domain-meta { font-size: 12px; color: var(--muted); }
+/* 删除一直露在外面，不用先悬停才找得到 */
 .records-domain-del {
-  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-  border: 1px solid transparent; background: transparent; color: var(--muted);
-  font-size: 11px; padding: 2px 6px; border-radius: 6px; opacity: 0;
+  position: absolute; right: 8px; bottom: 8px;
+  height: 22px; padding: 0 8px;
+  border: 1px solid rgba(163, 52, 92, .3); border-radius: 6px;
+  background: rgba(163, 52, 92, .06); color: var(--danger);
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
 }
-.records-domain:hover .records-domain-del, .records-domain-del:focus-visible { opacity: 1; }
-.records-domain-del:hover { color: var(--danger); border-color: var(--line); background: #fff; }
-.records-domain-del[data-armed="1"] { opacity: 1; color: #fff; background: var(--danger); border-color: var(--danger); }
+.records-domain-del:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
+.records-domain-del:focus-visible { outline: 2px solid var(--danger); outline-offset: 1px; }
 
 /* 一个账号一段：标题 + 汇总 + 课程卡 */
 .rec-acc { margin-bottom: 18px; }
@@ -769,14 +777,22 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(20
 .rec-bar > i { display: block; height: 100%; border-radius: 2px; background: var(--pink-strong); }
 .rec-bar > i[data-done="1"] { background: var(--sky); }
 .rec-course-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted); }
+.rec-course-time { font-variant-numeric: tabular-nums; }
+.rec-auto { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.rec-auto-item {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+  border: 1px solid var(--line-soft); border-radius: 7px;
+  font-size: 11.5px; color: var(--muted);
+}
+.rec-auto-num { font-weight: 700; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .records-spin {
   width: 12px; height: 12px; border-radius: 50%;
   border: 2px solid #efe4e8; border-top-color: var(--pink-strong);
   animation: recspin .8s linear infinite; display: inline-block; vertical-align: -1px; margin-right: 6px;
 }
 @keyframes recspin { to { transform: rotate(360deg); } }
-/* —— 考试（只读） —— */
-.exams { height: min(480px, 100%); }
+/* —— 考试 —— */
+.exams { height: min(560px, 100%); }
 .exam-item {
   border: 1px solid var(--line); border-radius: 10px;
   padding: 12px 14px; margin-bottom: 8px; background: var(--surface);
@@ -788,7 +804,92 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(20
 }
 .exam-head .chip { margin-left: auto; flex: none; }
 .exam-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 5px; font-size: 12px; color: var(--muted); }
-.exam-time { font-variant-numeric: tabular-nums; }
+.exam-time { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink-2); }
+.exam-acts {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line-soft);
+}
+.exam-progress { margin-right: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.exam-progress[data-tone="ok"] { color: var(--sky-ink); }
+.exam-progress[data-tone="warn"] { color: var(--butter-ink); }
+.exam-acts .btn-sm { height: 28px; padding: 0 12px; font-size: 12px; }
+.exam-acts .btn-sm[data-armed="1"] { background: var(--danger); border-color: var(--danger); color: #fff; }
+
+/* —— AI 配置 —— */
+.ai-field { display: grid; gap: 4px; margin-top: 9px; }
+.ai-field > label { font-size: 12px; font-weight: 600; letter-spacing: .03em; color: var(--muted); }
+.ai-field input, .ai-field select {
+  width: 100%; height: 32px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--ink); font-size: 12.5px;
+}
+.ai-field input:focus, .ai-field select:focus {
+  outline: none; border-color: var(--pink-strong);
+  box-shadow: 0 0 0 3px rgba(201, 115, 154, .14);
+}
+.ai-field.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.ai-key-row { display: flex; align-items: center; gap: 10px; }.ai-key-row input { flex: 1; min-width: 0; }
+.ai-key-row .link-btn { margin-left: 0; flex: none; }
+.ai-field.two > div { display: grid; gap: 4px; min-width: 0; }
+.ai-field input[type="number"] { font-variant-numeric: tabular-nums; }
+.ai-field + .opt-row { margin-top: 4px; }
+
+/* —— 自绘下拉（服务商 / 模型） —— */
+/* 弹层要压住下面的卡片：父子都提层，否则会被后面的卡片盖住 */
+.pick { position: relative; }
+.pick:has(.pick-pop:not([hidden])) { z-index: 70; }
+.pick-native { display: none; }
+.pick-btn {
+  display: flex; align-items: center; gap: 6px; width: 100%; height: 32px;
+  padding: 0 9px 0 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--ink); font-size: 12.5px; text-align: left;
+  cursor: pointer;
+}
+.pick-btn:hover { border-color: var(--pink); }
+.pick-btn[aria-expanded="true"] {
+  border-color: var(--pink-strong);
+  box-shadow: 0 0 0 3px rgba(201, 115, 154, .14);
+}
+.pick-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pick-caret { width: 13px; height: 13px; flex: none; color: var(--muted); transition: transform .16s ease; }
+.pick-btn[aria-expanded="true"] .pick-caret { transform: rotate(180deg); }
+.pick-caret-btn {
+  position: absolute; right: 3px; top: 3px; width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: var(--muted);
+  display: grid; place-items: center; cursor: pointer;
+}
+.pick-caret-btn:hover { background: var(--wash); }
+.pick-input { padding-right: 32px !important; }
+.pick-pop {
+  position: fixed; z-index: 60;
+  max-height: 232px; overflow-y: auto; overscroll-behavior: contain;
+  padding: 4px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); box-shadow: 0 14px 34px rgba(58, 32, 44, .14);
+}
+.pick-opt {
+  display: block; width: 100%; padding: 7px 9px;
+  border: 0; border-radius: 7px; background: none;
+  color: var(--ink); font-size: 12.5px; text-align: left; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pick-opt:hover { background: var(--wash); }
+.pick-opt.is-on { background: var(--wash-strong); color: var(--pink-deep); font-weight: 600; }
+.pick-empty { padding: 9px; font-size: 12px; color: var(--muted); }
+.pick-pop::-webkit-scrollbar { width: 8px; }
+.pick-pop::-webkit-scrollbar-thumb { background: var(--line); border-radius: 8px; }
+.ai-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.ai-actions .opt-state { margin-right: auto; }
+#ai-style { margin-top: 2px; }
+#ai-style .seg-btn { flex: 1; }
+.ai-more {
+  margin-top: 10px; padding: 2px 0;
+  border: 0; background: none; color: var(--pink-deep);
+  font-size: 12px; cursor: pointer;
+}
+.ai-more:hover { text-decoration: underline; }
+#ai-more[hidden] { display: none; }
+#ai-more { margin-top: 2px; }
+.dialog-text { margin: 0; font-size: 13px; line-height: 1.7; color: var(--ink-2); }
 
 @media (max-width: 900px) {
   .records-body {
@@ -796,3 +897,77 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(20
     background: linear-gradient(to right, #fbf8f9 176px, #ffffff 176px);
   }
 }
+
+/* 域名/删除确认要压在记录和考试面板之上 */
+#site-layer, #confirm-layer { z-index: 80; }
+.records-side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.records-side-head .link-btn { margin: 0; font-size: 11.5px; }
+
+.exam-tip {
+  margin-top: 7px; padding: 6px 9px;
+  border: 1px solid rgba(122, 82, 0, .18); border-radius: 8px;
+  background: rgba(240, 212, 147, .18);
+  color: var(--butter-ink); font-size: 11.5px; line-height: 1.5;
+}
+
+/* 确认弹窗里的危险动作：实心红，一眼看出不是普通按钮 */
+#confirm-ok.danger {
+  background: var(--danger); border-color: var(--danger); color: #fff;
+}
+#confirm-ok.danger:hover { background: #8d2c4f; border-color: #8d2c4f; }
+
+/* 预览下方的考试控制条 */
+.exam-bar {
+  display: grid; gap: 5px;
+  margin: 0 0 6px; padding: 8px 10px;
+  border: 1px solid rgba(201, 115, 154, .28); border-radius: 10px;
+  background: rgba(198, 122, 156, .07);
+}
+.exam-bar-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.exam-bar-text {
+  font-size: 12px; color: var(--pink-deep); font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exam-bar .btn-sm { height: 24px; padding: 0 9px; font-size: 11.5px; flex: none; }
+.exam-bar-tip { font-size: 11.5px; color: var(--butter-ink); }
+.exam-bar-tip[hidden] { display: none; }
+
+/* 状态行要能省略：inline-flex 里的纯文本不认 text-overflow，长文案会顶出卡片 */
+.account-state {
+  display: block; position: relative; padding-left: 9px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.account-state::before { position: absolute; left: 0; top: 50%; margin-top: -2px; }
+
+/* 考试条：模型刚给的内容 + 现在在等什么。
+   类型 / 答案 / 依据靠间距和字重分开，不插任何分隔符号。 */
+.exam-bar-ans,
+.exam-ans {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px;
+  font-size: 11.5px; line-height: 1.55; min-width: 0;
+}
+.exam-ans { margin-top: 6px; }
+.exam-ans-type { color: var(--muted); }
+.exam-ans-main {
+  color: var(--ink); font-weight: 600; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exam-ans-think {
+  color: var(--muted); flex: 1 1 240px; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exam-bar-wait { font-size: 11.5px; color: var(--pink-deep); font-variant-numeric: tabular-nums; }
+/* 漏的题号 */
+.exam-pend { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.exam-pend-n {
+  min-width: 18px; height: 17px; padding: 0 4px; border-radius: 5px;
+  background: var(--wash); color: var(--pink-deep);
+  font-size: 11px; font-variant-numeric: tabular-nums;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.exam-wait {
+  margin-top: 3px; font-size: 11.5px; color: var(--pink-deep);
+  font-variant-numeric: tabular-nums;
+}
+.exam-grade { color: var(--pink-deep); font-weight: 600; }
+.exam-grade.pending { color: var(--muted); font-weight: 500; }

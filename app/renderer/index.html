@@ -83,15 +83,24 @@
               </g>
             </svg>
             <p class="done-title" id="done-title">全部完成</p>
-            <p class="done-sub" id="done-sub"></p>
             <button class="btn-sm primary" id="done-action" type="button">查看学习记录</button>
           </div>
         </div>
       </div>
+      <div class="exam-bar" id="exam-bar" hidden>
+        <div class="exam-bar-row">
+          <span class="exam-bar-text" id="exam-bar-text"></span>
+          <span class="spacer"></span>
+          <button class="btn-sm" id="exam-pause" type="button">暂停作答</button>
+          <button class="btn-sm" id="exam-reanswer" type="button">重新答题</button>
+        </div>
+        <div class="exam-bar-ans" id="exam-bar-ans" hidden></div>
+        <div class="exam-bar-wait" id="exam-bar-wait" hidden></div>
+        <div class="exam-bar-tip" id="exam-bar-tip">AI 作答中，请勿操作，如需操作请暂停作答</div>
+      </div>
       <div class="preview-foot">
         <span id="preview-host"></span>
         <span class="spacer"></span>
-        <button class="window-link" id="window-toggle" type="button" hidden>显示窗口</button>
         <span id="preview-time"></span>
       </div>
     </section>
@@ -99,8 +108,6 @@
     <section class="platforms" aria-label="平台列表">
       <div class="platforms-head">
         <h2>平台</h2>
-        <span class="spacer"></span>
-        <button class="btn-sm" id="add-site" type="button">添加域名</button>
       </div>
       <div class="platform-list" id="platforms"></div>
     </section>
@@ -128,6 +135,65 @@
           <span class="opt-name">萌宠</span>
           <span class="switch"><input id="pet" type="checkbox" checked aria-label="萌宠"><span class="track"></span></span>
         </label>
+      </div>
+      <div class="card" id="ai-card">
+        <div class="card-title">AI 答题</div>
+        <div class="ai-field">
+          <label for="ai-preset">服务商</label>
+          <div class="pick">
+            <select id="ai-preset" class="pick-native" aria-label="服务商"></select>
+            <button class="pick-btn" id="ai-preset-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="ai-preset-pop">
+              <span class="pick-text" id="ai-preset-text">选择服务商</span>
+              <svg class="pick-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="pick-pop" id="ai-preset-pop" role="listbox" aria-label="服务商" hidden></div>
+          </div>
+        </div>
+        <div class="ai-field">
+          <label for="ai-key">API Key</label>
+          <div class="ai-key-row">
+            <input id="ai-key" type="password" spellcheck="false" autocomplete="off" placeholder="粘贴 API Key" aria-label="API Key">
+            <button class="link-btn" id="ai-key-eye" type="button">查看</button>
+            <button class="link-btn" id="ai-key-copy" type="button" hidden>复制</button>
+          </div>
+        </div>
+        <div class="ai-actions">
+          <span class="opt-state" id="ai-test-state"></span>
+          <button class="btn-sm" id="ai-test" type="button">测试连通</button>
+        </div>
+        <label class="opt-row">
+          <span class="opt-name">自动提交</span>
+          <span class="switch"><input id="ai-submit" type="checkbox" aria-label="自动提交"><span class="track"></span></span>
+        </label>
+        <label class="opt-row">
+          <span class="opt-name">真人模拟</span>
+          <span class="switch"><input id="ai-human" type="checkbox" checked aria-label="真人模拟"><span class="track"></span></span>
+        </label>
+        <button class="ai-more" id="ai-more-btn" type="button" aria-expanded="false">更多设置</button>
+        <div id="ai-more" hidden>
+          <div class="ai-field">
+            <label for="ai-base">接口地址</label>
+            <input id="ai-base" type="text" spellcheck="false" autocomplete="off" placeholder="https://api.deepseek.com/v1" aria-label="接口地址">
+          </div>
+          <div class="ai-field">
+            <label for="ai-model">模型</label>
+            <div class="pick">
+              <input id="ai-model" class="pick-input" type="text" spellcheck="false" autocomplete="off" placeholder="deepseek-flash" aria-label="模型" aria-haspopup="listbox" aria-expanded="false" aria-controls="ai-model-pop">
+              <button class="pick-btn pick-caret-btn" id="ai-model-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="ai-model-pop" aria-label="选择模型">
+                <svg class="pick-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="pick-pop" id="ai-model-pop" role="listbox" aria-label="模型" hidden></div>
+            </div>
+          </div>
+          <div class="ai-field">
+            <label>回答风格</label>
+            <div class="seg" id="ai-style" role="radiogroup" aria-label="回答风格"></div>
+          </div>
+          <div class="ai-field two">
+            <div><label for="ai-qmin">最短秒数</label><input id="ai-qmin" type="number" min="2" max="300" value="5" aria-label="每题最短秒数"></div>
+            <div><label for="ai-qmax">最长秒数</label><input id="ai-qmax" type="number" min="3" max="600" value="30" aria-label="每题最长秒数"></div>
+          </div>
+        </div>
       </div>
       <div class="card">
         <div class="card-title">刷课</div>
@@ -169,7 +235,7 @@
         <div class="pop-row"><label for="style-opacity">透明</label><input id="style-opacity" type="range" min="30" max="100" step="5" value="100"><output id="style-opacity-val">100%</output></div>
       </div>
       <div class="about-card" id="about-card">
-        <div class="about-brand">小兔助手 <span id="about-version">v0.5.1</span></div>
+        <div class="about-brand">小兔助手 <span id="about-version">v0.5.2</span></div>
         <p class="about-line">如果这个项目帮到了你，欢迎请我喝一杯奶茶。打赏完全自愿，不影响任何功能。</p>
         <p class="about-line">该软件完全免费，若付费使用，立即退款投诉。</p>
         <p class="about-line">如有反馈或其他项目需求，欢迎咨询邮箱：<span class="about-mail">2703966790@qq.com</span></p>
@@ -288,7 +354,10 @@
     </div>
     <div class="records-body">
       <aside class="records-side">
-        <div class="records-side-title">域名</div>
+        <div class="records-side-head">
+          <span class="records-side-title">域名</span>
+          <button class="link-btn" id="add-site" type="button">添加</button>
+        </div>
         <div id="records-domains"></div>
       </aside>
       <section class="records-main">
@@ -337,6 +406,37 @@
   </div>
 </div>
 
+<div class="settings-layer" id="ai-need-layer" hidden>
+  <div class="settings-scrim" id="ai-need-scrim"></div>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ai-need-title">
+    <div class="dialog-head">
+      <h3 id="ai-need-title">先配置 AI</h3>
+    </div>
+    <div class="dialog-foot">
+      <span class="spacer"></span>
+      <button class="btn-sm" id="ai-need-cancel" type="button">取消</button>
+      <button class="btn-sm primary" id="ai-need-go" type="button">去设置</button>
+    </div>
+  </div>
+</div>
+
+<div class="settings-layer" id="confirm-layer" hidden>
+  <div class="settings-scrim" id="confirm-scrim"></div>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="dialog-head">
+      <h3 id="confirm-title">确认</h3>
+    </div>
+    <div class="dialog-body">
+      <p class="dialog-text" id="confirm-text"></p>
+    </div>
+    <div class="dialog-foot">
+      <span class="spacer"></span>
+      <button class="btn-sm" id="confirm-cancel" type="button">取消</button>
+      <button class="btn-sm danger" id="confirm-ok" type="button" data-danger="1">删除</button>
+    </div>
+  </div>
+</div>
+
 <div class="expand" id="expand-view" hidden>
   <button class="icon-btn expand-close" id="expand-close" type="button" aria-label="退出放大">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -354,13 +454,13 @@
   };
   const PHASES = {
     idle: ['未开始', 'neutral'], preparing: ['准备中', 'warn'], login: ['登录中', 'warn'],
-    queued: ['排队中', 'warn'],
+    queued: ['排队中', 'warn'], exam: ['考试中', 'ok'], 'exam-done': ['已完成', 'ok'],
     starting: ['启动中', 'warn'], running: ['运行中', 'ok'], stopping: ['停止中', 'warn'],
     'need-account': ['缺少账号', 'danger'], 'need-login': ['需要登录', 'danger'], error: ['异常', 'danger'],
   };
-  const ACTIVE = ['queued', 'preparing', 'login', 'starting', 'running', 'stopping'];
+  const ACTIVE = ['queued', 'preparing', 'login', 'starting', 'running', 'stopping', 'exam'];
 
-  let cfg = { pet: true, petSize: 1, petOpacity: 1, hideWindow: true, browser: 'auto', script: { autoPlay: true, autoNext: true, muted: true }, ocrAuto: true, platforms: [], ocr: {} };
+  let cfg = { pet: true, petSize: 1, petOpacity: 1, hideWindow: true, browser: 'auto', script: { autoPlay: true, autoNext: true, muted: true }, ocrAuto: true, platforms: [], ocr: {}, ai: null };
   let platforms = [];
   let phases = {};
   let statuses = {};
@@ -380,6 +480,10 @@
   let pendingForce = false;
   let painting = false;
   let lastPainted = null;
+  let lastStampAt = 0;
+  // 预览角上的时间每帧都在变，但只有秒变化才需要重写文本；
+  // 复用 formatter，避免每帧新建 Intl 实例
+  const frameClock = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
   function bitmapOf(f) {
     return (async () => {
@@ -400,12 +504,18 @@
     })();
   }
 
+  const ctxCache = new WeakMap();
   function drawBitmap(cv, bmp, w, h) {
     if (!cv || !bmp) return;
     if (cv.width !== w) cv.width = w;
     if (cv.height !== h) cv.height = h;
-    const g = cv.getContext('2d', { alpha: false });
-    if (!g) return;
+    // ctx 可复用：每帧重新 getContext 会让渲染进程多做一次参数比对与对象查找
+    let g = ctxCache.get(cv);
+    if (!g) {
+      g = cv.getContext('2d', { alpha: false });
+      if (!g) return;
+      ctxCache.set(cv, g);
+    }
     g.drawImage(bmp, 0, 0, w, h);
   }
 
@@ -503,6 +613,17 @@
     if (p === 'preparing') return '准备中';
     if (p === 'starting') return '启动中';
     if (p === 'stopping') return '停止中';
+    if (p === 'exam') {
+      const ex = exView.runs[acc.runKey];
+      if (!ex) return '考试中';
+      if (ex.submitted) return '已交卷';
+      if (ex.offline) return '网络断开，等恢复后继续';
+      const left = (ex.pending || []).length;
+      if (ex.paused) return '已暂停' + (left ? ' 漏 ' + left + ' 题' : '');
+      const base = ex.total ? '考试中 ' + (ex.done || 0) + '/' + ex.total : '考试中';
+      return left ? base + ' 漏 ' + left + ' 题' : base;
+    }
+    if (p === 'exam-done') return '考试已完成';
     if (p === 'need-login') return acc.passLocked ? '密码需重录，可在预览里登录' : '登录失效';
     if (p === 'error') return '运行异常';
     const st = statusOf(acc.runKey);
@@ -524,7 +645,7 @@
       if (st.state === 'need-login') return '登录失效';
     }
     if (p === 'running') return '等待画面';
-    if (acc.passLocked) return '密码需重录（账号保留）';
+    if (acc.passLocked) return '需重录密码';
     if (!acc.hasPassword) return '未配置';
     return '未开始';
   }
@@ -550,9 +671,13 @@
     return allAccounts().filter((x) => ACTIVE.includes(phaseOf(x.acc.runKey))).length;
   }
 
+  let topMeta = '';
   function renderTop() {
     const n = runningCount();
-    $('top-meta').textContent = n ? n + ' 个账号运行中' : '';
+    const text = n ? n + ' 个账号运行中' : '';
+    if (text === topMeta) return;
+    topMeta = text;
+    $('top-meta').textContent = text;
   }
 
   function platformCard(p) {
@@ -642,14 +767,19 @@
     top.appendChild(remark);
 
     const p0 = phaseOf(a.runKey);
-    const running = ACTIVE.includes(p0);
-    const btn = el('button', 'mini' + (running ? '' : ' primary'), running ? '停止' : '开始');
+    const inExam = p0 === 'exam';
+    const examDone = p0 === 'exam-done';
+    const running = ACTIVE.includes(p0) && !inExam;
+    // 答题中不在这里停（避免手滑把考场关掉）；交完卷就和刷课一样给「停止」，
+    // 点了把那个隐藏的浏览器收掉，账号回到「开始」。
+    const btn = el('button', 'mini' + (inExam ? '' : ' primary'),
+      inExam ? '考试中' : examDone ? '停止' : running ? '停止' : '开始');
     btn.type = 'button';
-    btn.dataset.act = running ? 'acc-stop' : 'acc-start';
+    btn.dataset.act = inExam ? 'acc-exam' : running || examDone ? 'acc-stop' : 'acc-start';
     btn.dataset.platform = p.key;
     btn.dataset.id = a.id;
     btn.dataset.run = a.runKey;
-    if (p0 === 'stopping') btn.disabled = true;
+    if (p0 === 'stopping' || inExam) btn.disabled = true;
     top.appendChild(btn);
     row.appendChild(top);
 
@@ -692,18 +822,48 @@
         return !!doneAt[a.runKey] || !!(st && (st.state === 'done' || (st.state === 'idle' && st.allDone)));
       });
       if (chip) {
-        chip.textContent = stopping ? '停止中'
+        const text = stopping ? '停止中'
           : active ? active + ' 运行中'
             : queued ? queued + ' 排队中'
               : allDone ? '全部完成' : '未开始';
-        chip.dataset.tone = stopping ? 'warn' : active ? 'ok' : queued ? 'warn' : allDone ? 'ok' : 'neutral';
+        const tone = stopping ? 'warn' : active ? 'ok' : queued ? 'warn' : allDone ? 'ok' : 'neutral';
+        setText(chip, text);
+        setTone(chip, tone);
       }
       const startAll = card.querySelector('[data-act="start-all"]');
       const stopAll = card.querySelector('[data-act="stop-all"]');
-      if (startAll) startAll.disabled = !runnable.length || runnable.every((a) => ACTIVE.includes(phaseOf(a.runKey)));
-      if (stopAll) stopAll.disabled = !active && !stopping;
+      if (startAll) {
+        const dis = !runnable.length || runnable.every((a) => ACTIVE.includes(phaseOf(a.runKey)));
+        if (startAll.disabled !== dis) startAll.disabled = dis;
+      }
+      if (stopAll) {
+        const dis = !active && !stopping;
+        if (stopAll.disabled !== dis) stopAll.disabled = dis;
+      }
     }
   }
+
+  // 账号行里的几个节点地址只在建行时查一次：每秒 tick 全量遍历，
+  // 每次都 querySelector 一遍纯属重复劳动
+  const rowRefs = new WeakMap();
+  function refsOf(row) {
+    let r = rowRefs.get(row);
+    if (!r) {
+      r = {
+        state: row.querySelector('.account-state'),
+        time: row.querySelector('[data-role="time"]'),
+        pct: row.querySelector('[data-role="pct"]'),
+        bar: row.querySelector('[data-role="bar"]'),
+        btn: row.querySelector('.mini'),
+      };
+      rowRefs.set(row, r);
+    }
+    return r;
+  }
+
+  // 值没变就不碰 DOM：textContent 赋值会重建文本节点，白排一次样式
+  function setText(n, v) { if (n && n.textContent !== v) n.textContent = v; }
+  function setTone(n, v) { if (n && n.dataset.tone !== v) n.dataset.tone = v; }
 
   function updateAccountDom(runKey) {
     const rows = runKey
@@ -714,23 +874,25 @@
       if (!hit) continue;
       const a = hit.acc;
       const c = chipFor(a);
-      const state = row.querySelector('.account-state');
-      if (state) { state.textContent = lineFor(a); state.dataset.tone = c[1]; }
+      const r = refsOf(row);
+      if (r.state) { setText(r.state, lineFor(a)); setTone(r.state, c[1]); }
       const m = metricsFor(a);
-      const tm = row.querySelector('[data-role="time"]');
-      const pc = row.querySelector('[data-role="pct"]');
-      const bar = row.querySelector('[data-role="bar"]');
-      if (tm) tm.textContent = m.time;
-      if (pc) pc.textContent = m.pct > 0 ? m.pct + '%' : '';
-      if (bar) bar.style.width = m.pct + '%';
-      const btn = row.querySelector('.mini');
+      setText(r.time, m.time);
+      setText(r.pct, m.pct > 0 ? m.pct + '%' : '');
+      if (r.bar && r.bar.style.width !== m.pct + '%') r.bar.style.width = m.pct + '%';
+      const btn = r.btn;
       if (btn) {
         const p = phaseOf(a.runKey);
-        const running = ACTIVE.includes(p);
-        btn.textContent = running ? '停止' : '开始';
-        btn.dataset.act = running ? 'acc-stop' : 'acc-start';
-        btn.classList.toggle('primary', !running);
-        btn.disabled = p === 'stopping';
+        const inExam = p === 'exam';
+        const examDone = p === 'exam-done';
+        const running = ACTIVE.includes(p) && !inExam;
+        setText(btn, inExam ? '考试中' : examDone ? '停止' : running ? '停止' : '开始');
+        const act = inExam ? 'acc-exam' : running || examDone ? 'acc-stop' : 'acc-start';
+        if (btn.dataset.act !== act) btn.dataset.act = act;
+        const isPrimary = !running && !examDone && !inExam;
+        if (btn.classList.contains('primary') !== isPrimary) btn.classList.toggle('primary', isPrimary);
+        const dis = p === 'stopping' || inExam;
+        if (btn.disabled !== dis) btn.disabled = dis;
       }
     }
   }
@@ -754,8 +916,8 @@
 
   function renderPreview() {
     const hit = selected ? accountByRun(selected) : null;
-    const toggle = $('window-toggle');
     if (!hit) {
+      $('exam-bar').hidden = true;
       $('preview-title').textContent = '预览';
       $('preview-host').textContent = '';
       $('preview-chip').textContent = '未开始';
@@ -770,13 +932,17 @@
       $('empty-action').textContent = '添加账号';
       $('empty-action').dataset.mode = 'add';
       $('preview-time').textContent = '';
+      lastStampAt = 0;
       $('expand').disabled = true;
-      toggle.hidden = true;
       return;
     }
     const { platform, acc } = hit;
     $('preview-title').textContent = platform.label + (acc.remark || acc.username ? '  ' + accountLabel(acc) : '');
-    try { $('preview-host').textContent = new URL(platform.origin).hostname; } catch (e) { $('preview-host').textContent = platform.origin; }
+    // hostname 只在配置变化时才会变，缓存起来，别每次重绘都解析一遍 URL
+    if (!platform.__host) {
+      try { platform.__host = new URL(platform.origin).hostname; } catch (e) { platform.__host = platform.origin; }
+    }
+    $('preview-host').textContent = platform.__host;
     const running0 = ACTIVE.includes(phaseOf(acc.runKey));
     // 平台已经判定全部完成时立刻换成小兔子，不等引擎进程收尾（收尾还要几秒）
     const st0 = statuses[acc.runKey] || null;
@@ -792,20 +958,22 @@
       $('frame').hidden = false;
       $('stage').classList.add('has-media');
       $('stage-empty').hidden = true;
-      $('preview-time').textContent = new Date(img.at || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
+      const at = img.at || Date.now();
+      if (at - lastStampAt >= 1000) {
+        lastStampAt = at;
+        $('preview-time').textContent = frameClock.format(new Date(at));
+      }
       $('expand').disabled = false;
     } else {
       $('frame').hidden = true;
       lastPainted = null;
       $('stage').classList.remove('has-media');
       $('preview-time').textContent = '';
+      lastStampAt = 0;
       $('expand').disabled = true;
       if (doneHit) {
         // 不再留着定格的旧网页：换成开心的小兔子
         $('stage-empty').hidden = true;
-        const at = st0 && st0.updatedAt ? new Date(st0.updatedAt) : null;
-        $('done-sub').textContent = at && !isNaN(at) ? at.toLocaleTimeString('zh-CN', { hour12: false }) + ' 完成' : '';
-        toggle.hidden = true;
         return;
       }
       $('stage-empty').hidden = false;
@@ -822,23 +990,110 @@
       $('empty-action').textContent = action || '';
       $('empty-action').dataset.mode = mode;
     }
-    const active = ACTIVE.includes(phaseOf(acc.runKey));
-    toggle.hidden = !active;
-    if (Date.now() >= toggleHintUntil) toggle.textContent = windowsVisible[acc.runKey] ? '隐藏窗口' : '显示窗口';
+    renderExamBar(acc);
   }
+
+  // 主界面的考试控制条：点自动考试后关掉面板，就在这儿暂停/重答
+  function renderExamBar(acc) {
+    const bar = $('exam-bar');
+    const run = acc ? exView.runs[acc.runKey] : null;
+    const on = !!(run && !run.submitted && run.phase !== 'submitted');
+    bar.hidden = !on;
+    if (!on) return;
+    bar.dataset.run = acc.runKey;
+    paintExamBar();
+  }
+
+  // 模型刚给的内容：简答只报正在打字，选择/填空给答案加一句依据
+  function examAnswerParts(run) {
+    const a = run && run.lastAnswer;
+    if (!a) return null;
+    if (a.kind === 'essay') return a.saved ? null : { type: a.type || '', main: '正在打字中', think: '' };
+    return { type: a.type || '', main: a.answer || '', think: a.think || '' };
+  }
+
+  // 类型、答案、依据靠间距和字重分开，不插符号
+  function paintExamAnswer(box, run) {
+    const part = examAnswerParts(run);
+    box.textContent = '';
+    if (!part) { box.hidden = true; return; }
+    box.hidden = false;
+    if (part.type) box.appendChild(el('span', 'exam-ans-type', part.type));
+    if (part.main) box.appendChild(el('span', 'exam-ans-main', part.main));
+    if (part.think) box.appendChild(el('span', 'exam-ans-think', part.think));
+    box.title = [part.type, part.main, part.think].filter(Boolean).join(' ');
+  }
+
+  // 现在在等什么：真实模拟停顿会倒计时，逐字输入看百分比
+  function examWaitText(run) {
+    if (!run || run.submitted || run.paused) return '';
+    if (run.offline) return '网络断开，等恢复后自动接着答';
+    if (run.waitUntil && run.waitUntil > Date.now()) {
+      return '真实模拟等待 ' + Math.ceil((run.waitUntil - Date.now()) / 1000) + ' 秒';
+    }
+    if (run.typing > 0) return '正在逐字输入 ' + run.typing + '%';
+    return '';
+  }
+
+  function paintExamBar() {
+    const bar = $('exam-bar');
+    if (bar.hidden) return;
+    const run = exView.runs[bar.dataset.run];
+    if (!run) { bar.hidden = true; return; }
+    $('exam-bar-text').textContent = exRunText(run);
+    $('exam-pause').textContent = run.paused ? '继续作答' : '暂停作答';
+    $('exam-pause').classList.toggle('primary', !run.paused);
+    paintExamAnswer($('exam-bar-ans'), run);
+    const wait = examWaitText(run);
+    const waitEl = $('exam-bar-wait');
+    waitEl.textContent = wait;
+    waitEl.hidden = !wait;
+    $('exam-bar-tip').hidden = !!run.paused || !!run.offline;
+  }
+
+  $('exam-pause').addEventListener('click', async () => {
+    const runKey = $('exam-bar').dataset.run;
+    if (!runKey) return;
+    const run = exView.runs[runKey] || {};
+    await cmdExam(runKey, run.paused ? 'resume' : 'pause');
+    if (selected === runKey) renderPreview();
+  });
+  $('exam-reanswer').addEventListener('click', async () => {
+    const runKey = $('exam-bar').dataset.run;
+    if (!runKey) return;
+    const ok = await confirmAsk({
+      title: '重新答题',
+      text: '会覆盖这一轮的回答，重新问一遍。',
+      ok: '重新答题',
+    });
+    if (ok) cmdExam(runKey, 'reanswer');
+  });
 
   function tick() {
     renderTop();
     updatePlatformDom();
     updateAccountDom();
+    if (!examsOpen()) paintExamBar();
+    paintWaits();
     const hit = selected ? accountByRun(selected) : null;
     if (hit) {
       const c = previewChip(hit.acc, !!bestImage(hit.acc.runKey));
       $('preview-chip').textContent = c[0];
       $('preview-chip').dataset.tone = c[1];
-      const active = ACTIVE.includes(phaseOf(hit.acc.runKey));
-      $('window-toggle').hidden = !active;
-      if (Date.now() >= toggleHintUntil) $('window-toggle').textContent = windowsVisible[hit.acc.runKey] ? '隐藏窗口' : '显示窗口';
+    }
+  }
+
+  function paintWaits() {
+    const now = Date.now();
+    for (const n of document.querySelectorAll('[data-wait-until]')) {
+      const rest = Math.ceil((Number(n.dataset.waitUntil) - now) / 1000);
+      if (rest > 0) {
+        n.textContent = (n.dataset.waitLabel || '真实模拟等待 ') + rest + ' 秒';
+        n.hidden = false;
+      } else {
+        n.hidden = true;
+        n.textContent = '';
+      }
     }
   }
 
@@ -887,6 +1142,7 @@
     $('style-opacity').value = String(Math.round((c.petOpacity != null ? c.petOpacity : 1) * 100));
     $('style-opacity-val').textContent = Math.round((c.petOpacity != null ? c.petOpacity : 1) * 100) + '%';
     setBrowser(c.browser || 'auto');
+    applyAiForm(c.ai);
     renderPlatforms();
     renderPreview();
     renderTop();
@@ -933,10 +1189,16 @@
     window.cdas.input({ run: selected, ev });
     return true;
   }
-  function ripple(host, box, clientX, clientY) {
+  // 圆环要落在鼠标点的地方，所以按宿主元素自己的矩形算，不能拿画面区域（含居中留白）算
+  function ripple(host, clientX, clientY) {
+    if (!host) return;
+    const r = host.getBoundingClientRect();
+    const cs = getComputedStyle(host);
+    const bl = parseFloat(cs.borderLeftWidth) || 0;
+    const bt = parseFloat(cs.borderTopWidth) || 0;
     const dot = el('span', 'ripple');
-    dot.style.left = (clientX - box.left) + 'px';
-    dot.style.top = (clientY - box.top) + 'px';
+    dot.style.left = (clientX - r.left - bl) + 'px';
+    dot.style.top = (clientY - r.top - bt) + 'px';
     host.appendChild(dot);
     setTimeout(() => dot.remove(), 700);
   }
@@ -956,7 +1218,7 @@
       pressed = true;
       try { img.setPointerCapture(e.pointerId); } catch (err) {}
       focusSink();
-      ripple(host, box, e.clientX, e.clientY);
+      ripple(host, e.clientX, e.clientY);
     });
     img.addEventListener('pointermove', (e) => {
       if (!pressed) return;
@@ -1194,24 +1456,6 @@
     if (mode === 'start') startAccount(hit.platform.key, hit.acc.id);
     else openDrawer('edit', hit.platform.key, hit.acc.id);
   });
-  $('window-toggle').addEventListener('click', async () => {
-    if (!selected) return;
-    const btn = $('window-toggle');
-    const keep = selected;
-    btn.disabled = true;
-    let r = null;
-    try { r = await window.cdas.windowToggle(keep); } catch (e) { r = null; }
-    btn.disabled = false;
-    if (keep !== selected) return;
-    if (r && r.ok) { windowsVisible[keep] = !!r.visible; renderPreview(); }
-    else {
-      // 失败时也要给出可读文案，不能让按钮变成空白或停在旧状态
-      btn.textContent = '窗口操作失败，点此重试';
-      btn.title = (r && (r.error || r.reason)) || '窗口可能还没准备好';
-      toggleHintUntil = Date.now() + 2500;
-      setTimeout(() => { btn.title = ''; if (selected === keep) renderPreview(); }, 2500);
-    }
-  });
 
   // —— 顶栏开关与外观 ——
   $('pet').addEventListener('change', async () => {
@@ -1351,6 +1595,8 @@
     }
     siteOpen(false);
     await refresh();
+    // 从学习记录里加的域名：那边也要立刻出现
+    await syncRecordsMeta().catch(() => {});
   }
   $('site-save').addEventListener('click', siteSubmit);
   $('site-host').addEventListener('keydown', (e) => { if (e.key === 'Enter') siteSubmit(); });
@@ -1453,16 +1699,13 @@
     }
   }
 
-  function removeDomain(d) {
-    if (recDelete !== d.key) {
-      recDelete = d.key;
-      renderRecords();
-      setTimeout(() => {
-        if (recDelete === d.key) { recDelete = ''; if (recordsOpen()) renderRecords(); }
-      }, 5000);
-      return;
-    }
-    recDelete = '';
+  async function removeDomain(d) {
+    const ok = await confirmAsk({
+      title: '删除域名',
+      text: '删除 ' + (d.label || d.key) + ' 和它下面的账号？学习记录会一起清掉。',
+      ok: '删除',
+    });
+    if (!ok) return;
     window.cdas.siteRemove({ key: d.key, force: true }).then(async (r) => {
       if (!r || !r.ok) {
         recView.err[d.key] = (r && r.error) || '删除失败';
@@ -1515,10 +1758,9 @@
     row.appendChild(sub);
 
     if (d.removable) {
-      const del = el('button', 'records-domain-del', recDelete === d.key ? '确认删除？' : '删除');
+      const del = el('button', 'records-domain-del', '删除域名');
       del.type = 'button';
       del.title = '删除这个域名和它下面的账号';
-      if (recDelete === d.key) del.dataset.armed = '1';
       del.addEventListener('click', (e) => { e.stopPropagation(); removeDomain(d); });
       row.appendChild(del);
     }
@@ -1559,7 +1801,23 @@
       const meta = el('div', 'rec-course-meta');
       meta.appendChild(el('span', null, '读取失败'));
       card.appendChild(meta);
+      return card;
     }
+    // 节数和时长是判断「还剩多少」最直接的信息，只放一根进度条看不出来。
+    // 注意 c.remaining 是「剩余秒数」，不是节数；剩几节要用 total - done。
+    const leftNodes = Math.max(0, (Number(c.total) || 0) - (Number(c.done) || 0));
+    const allDone = c.complete === true || (Number(c.total) > 0 && Number(c.done) >= Number(c.total)) || full;
+    const remainSec = allDone ? 0 : (c.totalSeconds
+      ? Math.max(0, c.totalSeconds - (Number(c.learnedSeconds) || 0))
+      : (c.nodes || []).reduce((a, n) => a + (Number(n.remaining) || 0), 0));
+    const meta = el('div', 'rec-course-meta');
+    meta.appendChild(el('span', null, (c.total || 0) + ' 节'));
+    meta.appendChild(el('span', null, '剩 ' + leftNodes + ' 节'));
+    if (c.totalSeconds) {
+      meta.appendChild(el('span', 'rec-course-time', '总 ' + fmtDur(c.totalSeconds)));
+      meta.appendChild(el('span', 'rec-course-time', '剩 ' + fmtDur(remainSec)));
+    }
+    card.appendChild(meta);
     return card;
   }
 
@@ -1602,6 +1860,18 @@
       meta.appendChild(el('span', null, '没有数据'));
     }
     box.appendChild(meta);
+
+    // 自动化做了什么，按次数记着，比只写「运行中」有用
+    if (a.auto) {
+      const auto = el('div', 'rec-auto');
+      for (const [name, n] of [['自动登录', a.auto.login], ['自动下一节', a.auto.next], ['自动验证码', a.auto.code], ['自动模拟', a.auto.sim]]) {
+        const item = el('span', 'rec-auto-item');
+        item.appendChild(el('span', 'rec-auto-name', name));
+        item.appendChild(el('span', 'rec-auto-num', String(Number(n) || 0)));
+        auto.appendChild(item);
+      }
+      box.appendChild(auto);
+    }
 
     const loading = !!recView.loading[a.runKey];
     const prog = recView.progress[a.runKey];
@@ -1727,10 +1997,391 @@
   $('settings-done').addEventListener('click', () => { setPop(false); $('pet-style').focus(); });
   $('settings-scrim').addEventListener('click', () => { setPop(false); $('pet-style').focus(); });
 
+  // —— AI 答题配置 ——
+  let aiPresets = [];
+  let aiStyles = [];
+  function aiFillPresets(list) {
+    if (!list || aiPresets.length) return;
+    aiPresets = list;
+    const sel = $('ai-preset');
+    sel.textContent = '';
+    for (const p of list) {
+      const o = document.createElement('option');
+      o.value = p.id;
+      o.textContent = p.label;
+      sel.appendChild(o);
+    }
+  }
+  function aiFillStyles(list) {
+    if (!list || aiStyles.length) return;
+    aiStyles = list;
+    const box = $('ai-style');
+    box.textContent = '';
+    for (const s of list) {
+      const b = el('button', 'seg-btn', s.label);
+      b.type = 'button';
+      b.dataset.value = s.id;
+      b.setAttribute('role', 'radio');
+      b.addEventListener('click', () => { aiSetStyle(s.id); saveAiForm(); });
+      box.appendChild(b);
+    }
+  }
+  function aiSetStyle(id) {
+    for (const b of $('ai-style').querySelectorAll('.seg-btn')) {
+      const on = b.dataset.value === id;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      b.tabIndex = on ? 0 : -1;
+    }
+  }
+  let aiModelList = [];
+  function aiFillModels(list) {
+    aiModelList = (list || []).filter(Boolean);
+    if (!$('ai-model-pop').hidden) aiRenderModelPop(false);
+  }
+
+  // —— 自绘下拉 ——
+  // 原生 select 的展开层由系统绘制（黑底白字 / 系统蓝高亮），跟界面完全是两套皮；
+  // 所以只留一个隐藏的 select 存值，外面用按钮 + 自绘列表，点选后回写并触发 change。
+  function pickToggle(popId, btnId, open) {
+    const pop = $(popId);
+    const on = open == null ? pop.hidden : !!open;
+    pop.hidden = !on;
+    const btn = $(btnId);
+    if (btn) btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (!on) return;
+    // 面板是滚动容器，用 absolute 会被裁掉，改成 fixed 贴着控件下方
+    const box = pop.parentElement.getBoundingClientRect();
+    pop.style.left = Math.round(box.left) + 'px';
+    pop.style.width = Math.round(box.width) + 'px';
+    const below = window.innerHeight - box.bottom;
+    if (below < 180 && box.top > 200) {
+      pop.style.top = 'auto';
+      pop.style.bottom = Math.round(window.innerHeight - box.top + 6) + 'px';
+      pop.style.maxHeight = Math.max(140, Math.floor(box.top - 16)) + 'px';
+    } else {
+      pop.style.bottom = 'auto';
+      pop.style.top = Math.round(box.bottom + 6) + 'px';
+      pop.style.maxHeight = Math.max(140, Math.floor(below - 16)) + 'px';
+    }
+    const cur = pop.querySelector('.pick-opt.is-on');
+    if (cur) { try { cur.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+  }
+  function pickMark(pop, value) {
+    for (const it of pop.querySelectorAll('.pick-opt')) {
+      const on = it.dataset.value === value;
+      it.classList.toggle('is-on', on);
+      it.setAttribute('aria-selected', on ? 'true' : 'false');
+    }
+  }
+  function pickOption(text, value, onPick) {
+    const b = el('button', 'pick-opt', text);
+    b.type = 'button';
+    b.dataset.value = value;
+    b.setAttribute('role', 'option');
+    b.addEventListener('click', onPick);
+    return b;
+  }
+  function syncPresetText() {
+    const sel = $('ai-preset');
+    const o = Array.from(sel.options).find((x) => x.value === sel.value);
+    $('ai-preset-text').textContent = (o && o.textContent) || '选择服务商';
+  }
+  function aiRenderPresetPop() {
+    const pop = $('ai-preset-pop');
+    pop.textContent = '';
+    for (const p of aiPresets) {
+      pop.appendChild(pickOption(p.label, p.id, () => {
+        $('ai-preset').value = p.id;
+        pickMark(pop, p.id);
+        syncPresetText();
+        pickToggle('ai-preset-pop', 'ai-preset-btn', false);
+        $('ai-preset').dispatchEvent(new Event('change'));
+      }));
+    }
+    pickMark(pop, $('ai-preset').value);
+  }
+  function aiRenderModelPop(filter) {
+    const pop = $('ai-model-pop');
+    pop.textContent = '';
+    // 展开时给全量候选；只有用户真的在敲字时才按输入过滤，
+    // 否则输入框里已经填了 deepseek-flash，列表就只剩它自己一项
+    const kw = filter ? $('ai-model').value.trim().toLowerCase() : '';
+    const hits = kw ? aiModelList.filter((m) => m.toLowerCase().includes(kw)) : aiModelList;
+    if (!hits.length) {
+      pop.appendChild(el('div', 'pick-empty', aiModelList.length ? '没有匹配的模型' : '测试连通后可拉取列表'));
+      return;
+    }
+    for (const m of hits) {
+      pop.appendChild(pickOption(m, m, () => {
+        $('ai-model').value = m;
+        pickToggle('ai-model-pop', 'ai-model-btn', false);
+        saveAiForm();
+      }));
+    }
+    pickMark(pop, $('ai-model').value.trim());
+  }
+  $('ai-preset-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    aiRenderPresetPop();
+    pickToggle('ai-preset-pop', 'ai-preset-btn');
+  });
+  $('ai-model-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    aiRenderModelPop(false);
+    pickToggle('ai-model-pop', 'ai-model-btn');
+    $('ai-model').setAttribute('aria-expanded', $('ai-model-pop').hidden ? 'false' : 'true');
+  });
+  $('ai-model').addEventListener('focus', () => {
+    aiRenderModelPop(false);
+    if ($('ai-model-pop').hidden) pickToggle('ai-model-pop', 'ai-model-btn', true);
+  });
+  $('ai-model').addEventListener('input', () => {
+    if (!$('ai-model-pop').hidden) aiRenderModelPop(true);
+  });
+  $('ai-model').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { pickToggle('ai-model-pop', 'ai-model-btn', false); }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest || !e.target.closest('.pick')) {
+      pickToggle('ai-preset-pop', 'ai-preset-btn', false);
+      pickToggle('ai-model-pop', 'ai-model-btn', false);
+    }
+  });
+  // 面板一滚，fixed 的弹层就对不上了，直接收起
+  document.addEventListener('scroll', () => {
+    pickToggle('ai-preset-pop', 'ai-preset-btn', false);
+    pickToggle('ai-model-pop', 'ai-model-btn', false);
+  }, true);
+  function aiKeyMask() {
+    $('ai-key').type = 'password';
+    $('ai-key').value = '';
+    $('ai-key-copy').hidden = true;
+    $('ai-key-eye').textContent = '查看';
+    $('ai-key').placeholder = cfg.ai && cfg.ai.hasKey ? '已保存，留空表示不改' : '粘贴 API Key';
+  }
+  let aiKeyPlain = '';
+  $('ai-key-eye').addEventListener('click', async () => {
+    if ($('ai-key').type === 'text') { aiKeyPlain = ''; aiKeyMask(); return; }
+    if (!aiKeyPlain) {
+      const r = await window.cdas.aiReveal().catch(() => null);
+      aiKeyPlain = (r && r.key) || '';
+    }
+    if (!aiKeyPlain) { aiHint('未保存', 'warn'); return; }
+    $('ai-key').value = aiKeyPlain;
+    $('ai-key').type = 'text';
+    $('ai-key-eye').textContent = '隐藏';
+    $('ai-key-copy').hidden = false;
+  });
+  $('ai-key-copy').addEventListener('click', async () => {
+    const v = $('ai-key').value || aiKeyPlain;
+    if (!v) return;
+    let ok = false;
+    try { await navigator.clipboard.writeText(v); ok = true; } catch (e) { ok = false; }
+    if (!ok) {
+      try {
+        const inp = $('ai-key');
+        const t = inp.type;
+        inp.type = 'text';
+        inp.select();
+        ok = document.execCommand('copy');
+        inp.type = t;
+      } catch (e) { ok = false; }
+    }
+    aiHint(ok ? '已复制' : '按 Ctrl+C 复制', ok ? 'ok' : 'warn');
+  });
+  function aiMore(open) {
+    const box = $('ai-more');
+    if (!box) return;
+    box.hidden = !open;
+    const btn = $('ai-more-btn');
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btn.textContent = open ? '收起设置' : '更多设置';
+  }
+  $('ai-more-btn').addEventListener('click', () => aiMore($('ai-more').hidden));
+  function aiHint(text, tone) {
+    const st = $('ai-test-state');
+    st.textContent = text;
+    st.dataset.tone = tone;
+    st.title = text;
+  }
+  function applyAiForm(ai) {
+    if (!ai) return;
+    aiFillPresets(ai.presets);
+    aiFillStyles(ai.styles);
+    const sel = $('ai-preset');
+    const has = Array.from(sel.options).some((o) => o.value === ai.preset);
+    sel.value = has ? ai.preset : 'custom';
+    const curPreset = (ai.presets || []).find((x) => x.id === sel.value);
+    // 还没填过时先把预设的地址和模型显示出来，用户只贴一个 Key 就能用
+    $('ai-base').value = ai.baseUrl || (curPreset && curPreset.baseUrl) || '';
+    $('ai-model').value = ai.model || (curPreset && curPreset.model) || '';
+    $('ai-key').value = '';
+    aiKeyMask();
+    $('ai-submit').checked = !!ai.autoSubmit;
+    $('ai-human').checked = ai.human !== false;
+    $('ai-qmin').value = String(ai.qMin || 5);
+    $('ai-qmax').value = String(ai.qMax || 30);
+    aiSetStyle(ai.style || 'plain');
+    syncPresetText();
+    const cur = (ai.presets || []).find((x) => x.id === sel.value);
+    // 测试连通时从平台拉回来的列表最准，优先用它
+    aiFillModels((ai.models && ai.models.length) ? ai.models : (cur && cur.models));
+    aiHint(ai.ready ? '已配置' : '未配置', ai.ready ? 'ok' : 'warn');
+    // 自定义或还没填全时直接展开，省得用户找不到接口地址
+    if (ai.preset === 'custom' || !ai.baseUrl || !ai.model) aiMore(true);
+  }
+  function aiFormValues() {
+    const preset = $('ai-preset').value || 'custom';
+    const p = aiPresets.find((x) => x.id === preset);
+    return {
+      preset,
+      format: (p && p.format) || (cfg.ai && cfg.ai.format) || 'openai',
+      baseUrl: $('ai-base').value.trim(),
+      model: $('ai-model').value.trim(),
+      autoSubmit: $('ai-submit').checked,
+      human: $('ai-human').checked,
+      qMin: Number($('ai-qmin').value) || 5,
+      qMax: Number($('ai-qmax').value) || 30,
+    };
+  }
+  async function pushAi(patch) {
+    const r = await window.cdas.aiSave(patch);
+    if (!r || !r.ok) return null;
+    cfg.ai = r;
+    aiKeyPlain = '';
+    aiKeyMask();
+    aiHint(r.ready ? '已配置' : '未配置', r.ready ? 'ok' : 'warn');
+    return r;
+  }
+  function saveAiForm() {
+    const v = aiFormValues();
+    const key = $('ai-key').value.trim();
+    if (key) v.key = key;
+    return pushAi(v);
+  }
+  $('ai-preset').addEventListener('change', () => {
+    const p = aiPresets.find((x) => x.id === $('ai-preset').value);
+    if (p) {
+      if (p.baseUrl) $('ai-base').value = p.baseUrl;
+      if (p.model) $('ai-model').value = p.model;
+      aiFillModels(p.models);
+    }
+    syncPresetText();
+    if ($('ai-preset').value === 'custom') aiMore(true);
+    saveAiForm();
+  });
+  for (const id of ['ai-base', 'ai-model']) $(id).addEventListener('change', saveAiForm);
+  $('ai-key').addEventListener('change', saveAiForm);
+  $('ai-submit').addEventListener('change', saveAiForm);
+
+  // 关掉真人模拟 = 几秒一题地填完，节奏不像人；要给一次提醒再关
+  $('ai-human').addEventListener('change', async () => {
+    if (!$('ai-human').checked) {
+      const ok = await confirmAsk({
+        title: '关闭真人模拟',
+        text: '答案会一次性填完，时间明显短于真人，可能被判定异常。仍要关闭？',
+        ok: '仍要关闭',
+        danger: false,
+      });
+      if (!ok) { $('ai-human').checked = true; return; }
+    }
+    await saveAiForm();
+  });
+
+  // 每题最短时间调得太低，等于没有停顿，同样提醒一次
+  for (const id of ['ai-qmin', 'ai-qmax']) $(id).addEventListener('change', async () => {
+    let lo = Math.max(2, Math.min(300, Number($('ai-qmin').value) || 5));
+    const hi = Math.max(3, Math.min(600, Number($('ai-qmax').value) || 30));
+    if (lo < 5) {
+      const ok = await confirmAsk({
+        title: '每题时间太短',
+        text: '少于 5 秒作答时间偏短，容易被平台识别。仍要使用 ' + lo + ' 秒？',
+        ok: '仍然使用 ' + lo + ' 秒',
+        danger: false,
+      });
+      if (!ok) lo = 5;
+    }
+    $('ai-qmin').value = String(lo);
+    $('ai-qmax').value = String(Math.max(lo, hi));
+    await saveAiForm();
+  });
+  $('ai-test').addEventListener('click', async () => {
+    const btn = $('ai-test');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    aiHint('测试中', 'warn');
+    const v = aiFormValues();
+    const key = $('ai-key').value.trim();
+    if (key) v.key = key;
+    const r = await window.cdas.aiTest(v).catch(() => null);
+    btn.disabled = false;
+    if (!r) { aiHint('测试失败', 'danger'); return; }
+    // 连通之后平台会把真实模型列表带回来：填上，下次直接选
+    if (r.models && r.models.length) {
+      aiFillModels(r.models);
+      if (!v.model) { $('ai-model').value = r.models[0]; saveAiForm(); }
+    }
+    aiHint(r.message || (r.ok ? '连接正常' : '测试失败'), r.ok ? 'ok' : 'danger');
+  });
+  function focusAiCard() {
+    const card = $('ai-card');
+    if (!card) return;
+    aiMore(true);
+    try { card.scrollIntoView({ block: 'center' }); } catch (e) {}
+    setTimeout(() => { try { $('ai-key').focus(); } catch (e) {} }, 140);
+  }
+
+  // —— 通用确认框 ——
+  let confirmResolve = null;
+  function confirmAsk(opts) {
+    return new Promise((resolve) => {
+      $('confirm-title').textContent = (opts && opts.title) || '确认';
+      $('confirm-text').textContent = (opts && opts.text) || '';
+      $('confirm-ok').textContent = (opts && opts.ok) || '确定';
+      // 只有删除这类才用实心红；「建议开启」这种是普通确认
+      const danger = !(opts && opts.danger === false);
+      $('confirm-ok').classList.toggle('danger', danger);
+      $('confirm-ok').classList.toggle('primary', !danger);
+      $('confirm-layer').hidden = false;
+      confirmResolve = resolve;
+      setTimeout(() => { try { $('confirm-cancel').focus(); } catch (e) {} }, 40);
+    });
+  }
+  function confirmClose(v) {
+    $('confirm-layer').hidden = true;
+    const fn = confirmResolve;
+    confirmResolve = null;
+    if (fn) fn(!!v);
+  }
+  $('confirm-cancel').addEventListener('click', () => confirmClose(false));
+  $('confirm-scrim').addEventListener('click', () => confirmClose(false));
+  $('confirm-ok').addEventListener('click', () => confirmClose(true));
+
+  // —— 没配置 AI 时的提示 ——
+  function aiNeedOpen() {
+    $('ai-need-layer').hidden = false;
+    $('ai-need-cancel').focus();
+  }
+  function aiNeedClose() {
+    $('ai-need-layer').hidden = true;
+    if (examsOpen()) $('exams-close').focus();
+  }
+  $('ai-need-cancel').addEventListener('click', aiNeedClose);
+  $('ai-need-scrim').addEventListener('click', aiNeedClose);
+  $('ai-need-go').addEventListener('click', () => {
+    aiNeedClose();
+    closeExams();
+    setPop(true);
+    focusAiCard();
+  });
+
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (!$('ai-need-layer').hidden) { aiNeedClose(); return; }
     if (!$('exams-layer').hidden) { closeExams(); return; }
     if (!$('records-layer').hidden) { closeRecords(); return; }
+    if (!$('confirm-layer').hidden) { confirmClose(false); return; }
     if (!$('site-layer').hidden) { siteOpen(false); $('add-site').focus(); return; }
     if (settingsOpen()) { setPop(false); $('pet-style').focus(); return; }
     if (!$('expand-view').hidden) { closeExpand(); return; }
@@ -1738,7 +2389,7 @@
   });
 
   // —— 考试（只读：只看得到时间，不进入答题） ——
-  const exView = { domains: [], accounts: [], data: {}, at: {}, loading: {}, queued: {}, err: {}, selDomain: '' };
+  const exView = { domains: [], accounts: [], data: {}, at: {}, loading: {}, queued: {}, err: {}, selDomain: '', runs: {} };
   const examsOpen = () => !$('exams-layer').hidden;
   const exAccountsOf = (platform) => exView.accounts.filter((a) => a.platform === platform);
   const exDomainOf = (key) => exView.domains.find((d) => d.key === key) || null;
@@ -1755,7 +2406,7 @@
       return days <= 7 ? ['即将开始', 'warn'] : ['未开始', 'neutral'];
     }
     if (e && now > e) return ['已结束', 'neutral'];
-    if (s && e) return ['可参加', 'ok'];
+    if (s && e) return ['可参加', 'danger'];
     return ['未定', 'neutral'];
   }
 
@@ -1773,21 +2424,176 @@
     return a || b || '时间待定';
   }
 
-  function examItemCard(item) {
+  function runMatches(run, item) {
+    if (!run) return false;
+    const rn = String(run.nodeId || '');
+    const re = String(run.examId || '');
+    const n = String(item.nodeId || '');
+    const e = String(item.examId || '');
+    if (!rn && !re) return true;              // 没有编号的旧状态：只能按账号显示
+    if (rn && n && rn === n) return true;
+    if (re && e && re === e) return true;
+    return false;
+  }
+
+  function examItemCard(item, acc) {
     const card = el('div', 'exam-item');
+    const run = exView.runs[acc.runKey];
+    const ex = runMatches(run, item) ? run : null;
+    const st = exStatus(item);
     const head = el('div', 'exam-head');
     head.appendChild(el('span', 'exam-title', item.title || '考试'));
-    const st = exStatus(item);
-    const chip = el('span', 'chip sm', st[0]);
-    chip.dataset.tone = st[1];
+    const chip = el('span', 'chip sm', ex ? (ex.submitted ? '已完成' : (ex.paused ? '已暂停' : '作答中')) : st[0]);
+    chip.dataset.tone = ex ? (ex.paused ? 'warn' : 'ok') : st[1];
     head.appendChild(chip);
     card.appendChild(head);
     const meta = el('div', 'exam-meta');
     if (item.courseTitle) meta.appendChild(el('span', null, item.courseTitle));
     meta.appendChild(el('span', 'exam-time', fmtExamRange(item)));
     if (item.score) meta.appendChild(el('span', null, item.score + ' 分'));
+    // 成绩：批完了才有，没批就写清楚，别让人一直找
+    const grade = (ex && ex.score) || item.grade || '';
+    if (grade) {
+      const g = el('span', 'exam-grade', '成绩 ' + grade + ' 分');
+      meta.appendChild(g);
+    } else if (st[0] === '已完成') {
+      meta.appendChild(el('span', 'exam-grade pending', '成绩未给出'));
+    }
     card.appendChild(meta);
+
+    const acts = el('div', 'exam-acts');
+    if (ex) {
+      const p = el('span', 'exam-progress', exRunText(ex, (ex.pending || []).length > 0));
+      p.dataset.tone = ex.submitted ? 'ok' : (ex.phase === 'error' ? 'warn' : '');
+      acts.appendChild(p);
+      // 漏的题号单独做成小标签，不用冒号顿号连成一句
+      if (!ex.submitted && (ex.pending || []).length) {
+        const nums = el('span', 'exam-pend');
+        for (const n of ex.pending.slice(0, 8)) nums.appendChild(el('span', 'exam-pend-n', String(n)));
+        acts.appendChild(nums);
+      }
+      if (!ex.submitted) {
+        // 暂停是第一位：开了自动交卷又想改答案时，先停下来
+        const pz = exBtn(ex.paused ? '继续作答' : '暂停作答', !ex.paused, () => cmdExam(acc.runKey, ex.paused ? 'resume' : 'pause'));
+        acts.appendChild(pz);
+        acts.appendChild(exBtn('重新答题', false, async () => {
+          const ok = await confirmAsk({
+            title: '重新答题',
+            text: '会覆盖这一轮的回答，重新问一遍。',
+            ok: '重新答题',
+          });
+          if (ok) cmdExam(acc.runKey, 'reanswer');
+        }));
+      }
+      acts.appendChild(exBtn('关闭窗口', false, () => stopExam(acc.runKey)));
+      if (!ex.submitted) {
+        card.appendChild(acts);
+        const row = el('div', 'exam-ans');
+        paintExamAnswer(row, ex);
+        if (!row.hidden) card.appendChild(row);
+        const wait = examWaitText(ex);
+        if (wait) {
+          const row = el('div', 'exam-wait');
+          row.textContent = wait;
+          if (ex.waitUntil && ex.waitUntil > Date.now()) {
+            row.dataset.waitUntil = String(ex.waitUntil);
+            row.dataset.waitLabel = '真实模拟等待 ';
+          }
+          card.appendChild(row);
+        }
+        if (!ex.paused && !ex.offline) {
+          card.appendChild(el('div', 'exam-tip', 'AI 作答中，请勿操作，如需操作请暂停作答'));
+        }
+        return card;
+      }
+    } else if (st[0] === '已完成') {
+      // 成绩要等平台批完：给一个直接重读的入口，出了分就能在这里看到
+      if (!grade) acts.appendChild(exBtn('刷新成绩', false, () => refreshOneExam(acc.runKey)));
+    } else if (st[0] === '可参加' || st[0] === '进行中') {
+      const b = exBtn('自动考试', true, async () => {
+        const ok = await confirmAsk({
+          title: '自动考试',
+          text: '现在开始自动答题？',
+          ok: '开始',
+        });
+        if (ok) startAutoExam(acc, item);
+      });
+      acts.appendChild(b);
+    }
+    if (acts.childNodes.length) card.appendChild(acts);
     return card;
+  }
+
+  function exBtn(text, primary, onClick) {
+    const b = el('button', 'btn-sm' + (primary ? ' primary' : ''), text);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  function exPendingText(ex) {
+    const p = (ex && ex.pending) || [];
+    return p.length ? '漏 ' + p.length + ' 题' : '';
+  }
+  // noPending：面板里漏题用题号标签表示，这句就不再重复数量
+  function exRunText(ex, noPending) {
+    if (!ex) return '';
+    const pend = noPending ? '' : exPendingText(ex);
+    if (ex.submitted) return '已交卷';
+    if (ex.offline) return '网络断开，等恢复后继续';
+    if (ex.paused) return '已暂停' + (pend ? ' ' + pend : '');
+    if (ex.phase === 'error') return ex.error || '考试窗口异常';
+    if (ex.phase === 'review') return pend || '待交卷';
+    if (ex.phase === 'submitting') return '正在交卷';
+    if (ex.phase === 'enter') return '进入考试';
+    if (ex.phase === 'login') return '登录中';
+    if (ex.phase === 'boot' || ex.phase === 'window') return '准备中';
+    if (ex.total) {
+      return '已答 ' + (ex.done || 0) + '/' + ex.total + (ex.current ? ' 第 ' + ex.current + ' 题' : '') +
+        (pend ? ' ' + pend : '');
+    }
+    return '作答中';
+  }
+
+  async function refreshOneExam(runKey) {
+    const r = await window.cdas.examsLoad({ runKey, force: true }).catch(() => null);
+    if (r && r.ok && r.data) {
+      exView.data[runKey] = r.data;
+      exView.at[runKey] = r.at || 0;
+      exView.err[runKey] = '';
+    } else {
+      exView.err[runKey] = exErrText(r && r.reason, r && r.message);
+    }
+    renderExams();
+  }
+  async function cmdExam(runKey, cmd) {
+    const r = await window.cdas.examCmd({ runKey, cmd });
+    if (r && !r.ok) exView.err[runKey] = r.error || '指令没有送到';
+    renderExams();
+  }
+  async function stopExam(runKey) {
+    await window.cdas.examStop(runKey);
+    delete exView.runs[runKey];
+    renderExams();
+  }
+  async function startAutoExam(acc, item) {
+    if (!cfg.ai || !cfg.ai.ready) { aiNeedOpen(); return; }
+    delete exView.err[acc.runKey];
+    const r = await window.cdas.examStart({
+      runKey: acc.runKey,
+      nodeId: item.nodeId,
+      examId: item.examId,
+      title: item.title,
+    });
+    if (!r || !r.ok) {
+      if (r && r.needConfig) { aiNeedOpen(); return; }
+      exView.err[acc.runKey] = (r && r.error) || '启动失败';
+      renderExams();
+      return;
+    }
+    // 关掉面板回主界面：画面和暂停/重答都在预览下面
+    closeExams();
+    selectAccount(acc.runKey);
+    renderPreview();
   }
 
   function exErrText(r, msg) {
@@ -1846,6 +2652,17 @@
     const stamps = accs.map((a) => exView.at[a.runKey] || 0).filter(Boolean);
     $('exams-stamp').textContent = stamps.length ? '更新于 ' + fmtClock(Math.max.apply(null, stamps)) : '';
 
+    if (!cfg.ai || !cfg.ai.ready) {
+      const hint = el('div', 'records-hint');
+      hint.dataset.tone = 'warn';
+      hint.appendChild(document.createTextNode('未配置 AI'));
+      const go = el('button', 'link-btn', '去配置');
+      go.type = 'button';
+      go.addEventListener('click', () => { closeExams(); setPop(true); focusAiCard(); });
+      hint.appendChild(go);
+      list.appendChild(hint);
+    }
+
     if (!accs.length) {
       list.appendChild(el('div', 'records-empty', '没有账号'));
       return;
@@ -1880,7 +2697,7 @@
       if (!loading && !exams.length && !exView.err[a.runKey]) {
         block.appendChild(el('div', 'records-empty', '没有考试'));
       }
-      for (const it of exams) block.appendChild(examItemCard(it));
+      for (const it of exams) block.appendChild(examItemCard(it, a));
       list.appendChild(block);
     }
   }
@@ -1899,6 +2716,7 @@
         exView.loading[a.runKey] = !!a.state.loading;
         exView.queued[a.runKey] = !!a.state.queued;
       }
+      if (a.exam) exView.runs[a.runKey] = a.exam;
     }
     if (!exView.selDomain || !exView.domains.some((d) => d.key === exView.selDomain)) {
       exView.selDomain = (exView.domains[0] && exView.domains[0].key) || '';
@@ -1919,6 +2737,7 @@
       }
       exView.loading[a.runKey] = !!(r.state && r.state.loading);
       exView.queued[a.runKey] = !!(r.state && r.state.queued);
+      if (r.exam) exView.runs[a.runKey] = r.exam;
       renderExams();
     }
   }
@@ -1972,6 +2791,29 @@
     if (examsOpen()) renderExams();
   });
 
+  // —— 自动考试的运行状态 ——
+  window.cdas.onExamState((u) => {
+    if (!u || !u.runKey) return;
+    const prev = exView.runs[u.runKey] || {};
+    if (u.closed || !u.state) delete exView.runs[u.runKey];
+    else {
+      exView.runs[u.runKey] = Object.assign({}, prev, u.state, {
+        nodeId: u.nodeId || prev.nodeId || '',
+        examId: u.examId || prev.examId || '',
+      });
+    }
+    if (examsOpen()) renderExams();
+    // 交完卷就回完成页：不再停在最后一次网页画面
+    if (u.state && u.state.submitted) {
+      doneAt[u.runKey] = doneAt[u.runKey] || Date.now();
+      if (u.runKey === selected) renderPreview();
+    }
+    // 交卷后平台卡片未必立刻改文案：主进程有本地交卷记录，重新拉一次让状态落到「已完成」
+    if (u.state && u.state.submitted && !u.state.alreadyRefresh) {
+      setTimeout(() => { window.cdas.examsLoad({ runKey: u.runKey, force: true }).catch(() => {}); }, 1500);
+    }
+  });
+
   // —— 主进程事件 ——
   window.cdas.onPhase((p) => {
     phases[p.key] = p.phase;
@@ -1997,12 +2839,24 @@
     updatePlatformDom();
     renderTop();
     if (p.key === selected) renderPreview();
+    // 记录面板开着时，自动化的次数跟着状态一起走
+    if (p.data && p.data.auto) {
+      const acc = recAccByRun(p.key);
+      if (acc) { acc.auto = p.data.auto; if (recordsOpen()) renderRecords(); }
+    }
   });
   window.cdas.onFrame((p) => {
     frames[p.key] = { bytes: p.bytes, dataUrl: p.dataUrl, w: p.w, h: p.h, at: p.at || Date.now() };
     if (p.key !== selected) return;
-    renderPreview();
+    // 60fps 下这里每秒来几十次：只有第一帧需要把预览区从"无画面"切过来，
+    // 之后每帧只画图，不再整块重写标题、状态与按钮，避免白占主线程拖慢出帧。
+    if ($('frame').hidden) { renderPreview(); return; }
     scheduleFrame(frames[p.key]);
+    const at = frames[p.key].at;
+    if (at - lastStampAt >= 1000) {
+      lastStampAt = at;
+      $('preview-time').textContent = frameClock.format(new Date(at));
+    }
   });
   window.cdas.onPreview((p) => {
     files[p.key] = { dataUrl: p.dataUrl, at: p.at || Date.now() };
@@ -2037,7 +2891,8 @@
   }
   verifyAbout();
   setInterval(tick, 1000);
-  refresh();
+  // 进软件就把考试运行态同步一次：主界面下方的考试条、账号行按钮都靠它
+  refresh().then(() => syncExamsMeta().catch(() => {}));
 </script>
 </body>
 </html>

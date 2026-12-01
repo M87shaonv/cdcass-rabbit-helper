@@ -12,6 +12,8 @@ import { createCloak } from '../engine/lib/winwindow.mjs';
 import { killOrphanBrowsers } from '../engine/lib/orphans.mjs';
 import { stateAge } from '../engine/lib/session.mjs';
 import { SITES, previewKey, siteHost } from '../engine/sites.mjs';
+import { AI_PRESETS, callAI, listModels, AI_ERROR_TEXT } from '../engine/lib/ai.mjs';
+import { ANSWER_STYLES } from '../engine/lib/ai-prompt.mjs';
 import { APP_NAME, DATA_DIR_NAME, LEGACY_DATA_DIRS, resolveDataHome, legacyAppDataDirs } from './datahome.mjs';
 import { keyCandidates, probeDecrypt, runVaultProbe, readKeyOf } from './vault.mjs';
 
@@ -161,7 +163,7 @@ process.env.CDCAS_DATA_HOME = dataHome;
 // 数据目录确定后才能读/写降级记录（必须早于 app.whenReady）
 applyGpuLevel();
 
-const ACTIVE_PHASES = ['preparing', 'login', 'starting', 'running', 'stopping'];
+const ACTIVE_PHASES = ['preparing', 'login', 'starting', 'running', 'stopping', 'exam'];
 const PET_BASE = { w: 324, h: 356 };
 // 关于/赞赏内容与程序绑定：删除或改写这三行文字、两张赞赏码，程序会拒绝启动。
 // 说明：这是客户端完整性校验，能挡住误删和普通篡改；源码可见的项目无法做到绝对不可绕过。
@@ -374,7 +376,7 @@ function failIntegrity(reason) {
   integrityFailed = true;
   bootLog('integrity fail: ' + reason);
   try {
-    dialog.showErrorBox('小兔助手 · 完整性校验失败',
+    dialog.showErrorBox('小兔助手 完整性校验失败',
       '“关于与支持”的内容或赞赏码被修改/删除，程序无法继续使用。\n请恢复原始文件后重试。');
   } catch (e) {}
   setTimeout(() => { try { app.quit(); } catch (e) {} }, 300);
@@ -493,15 +495,23 @@ function petSummary() {
     if (!active && !alert) continue;
     if (!active && r.phaseAt && Date.now() - r.phaseAt > 20 * 60000) continue;
     const st = (statusCache.get(runKey) || {}).obj || null;
+    const ex = examRuns.get(runKey) || null;
     items.push({
       runKey,
       platform: r.platform,
       platformLabel: siteLabel(r.platform),
       account: r.label || r.username || '',
       phase: r.phase,
-      state: (st && st.state) || '',
+      state: ex ? 'exam' : ((st && st.state) || ''),
       course: (st && st.course) || null,
       node: (st && st.node) || null,
+      exam: ex ? {
+        title: ex.title || '',
+        phase: (ex.state && ex.state.phase) || '',
+        done: (ex.state && ex.state.done) || 0,
+        total: (ex.state && ex.state.total) || 0,
+        submitted: !!(ex.state && ex.state.submitted),
+      } : null,
       updatedAt: (st && st.updatedAt) || '',
     });
   }
@@ -630,6 +640,23 @@ function applyDefaults(cfg) {
     const name = String(v.name || '').trim().slice(0, 24);
     cfg.customSites[k] = { name: name || k };
   }
+  // 自动答题的模型配置：key 走 safeStorage 加密，明文只可能出现在没有 DPAPI 的机器上
+  const ai = cfg.ai && typeof cfg.ai === 'object' ? cfg.ai : {};
+  cfg.ai = {
+    preset: String(ai.preset || 'deepseek'),
+    format: ['openai', 'anthropic', 'gemini'].includes(ai.format) ? ai.format : 'openai',
+    baseUrl: String(ai.baseUrl || ''),
+    model: String(ai.model || ''),
+    keyEnc: String(ai.keyEnc || ''),
+    keyPlain: String(ai.keyPlain || ''),
+    autoSubmit: ai.autoSubmit === true,          // 默认不自动交卷：先让人看一眼再交
+    style: ANSWER_STYLES.some((x) => x.id === ai.style) ? ai.style : 'plain',
+    human: ai.human !== false,                   // 真人节奏：随机停顿、逐字输入
+    qMin: clamp(Number(ai.qMin) || 5, 2, 300),
+    qMax: clamp(Number(ai.qMax) || 30, 3, 600),
+    temperature: clamp(Number(ai.temperature) || 0.72, 0, 1.3),
+  };
+  if (cfg.ai.qMax < cfg.ai.qMin) cfg.ai.qMax = cfg.ai.qMin;
   return cfg;
 }
 
@@ -661,6 +688,53 @@ function decryptAccount(acc) {
   return acc.passwordPlain || '';
 }
 function hasAccountPassword(acc) { return !!(acc && (acc.passwordEnc || acc.passwordPlain)); }
+
+// —— 模型配置 ——
+function encryptSecret(s) {
+  const text = String(s || '');
+  if (!text) return { keyEnc: '', keyPlain: '' };
+  try {
+    if (safeStorage.isEncryptionAvailable()) return { keyEnc: safeStorage.encryptString(text).toString('base64'), keyPlain: '' };
+  } catch (e) { bootLog('ai key encrypt fail ' + (e && e.message)); }
+  return { keyEnc: '', keyPlain: text };
+}
+function decryptSecret(ai) {
+  if (!ai) return '';
+  if (ai.keyEnc) {
+    try { return safeStorage.decryptString(Buffer.from(ai.keyEnc, 'base64')); } catch (e) { return ''; }
+  }
+  return ai.keyPlain || '';
+}
+// 本地模型（Ollama / LM Studio）通常不校验 key，这种情况不算“没配置”
+function aiConfigured(ai) {
+  if (!ai || !ai.baseUrl || !ai.model) return false;
+  if (decryptSecret(ai)) return true;
+  return /^(https?:\/\/)?(127\.0\.0\.1|localhost)\b/i.test(String(ai.baseUrl));
+}
+function aiForRenderer() {
+  const ai = loadConfig().ai;
+  return {
+    preset: ai.preset,
+    format: ai.format,
+    baseUrl: ai.baseUrl,
+    model: ai.model,
+    hasKey: !!decryptSecret(ai),
+    autoSubmit: ai.autoSubmit,
+    style: ai.style,
+    human: ai.human,
+    qMin: ai.qMin,
+    qMax: ai.qMax,
+    ready: aiConfigured(ai),
+    presets: AI_PRESETS,
+    models: Array.isArray(ai.models) ? ai.models : [],
+    styles: ANSWER_STYLES.map((s) => ({ id: s.id, label: s.label })),
+    formats: [
+      { id: 'openai', label: 'OpenAI 兼容' },
+      { id: 'anthropic', label: 'Anthropic' },
+      { id: 'gemini', label: 'Gemini' },
+    ],
+  };
+}
 
 // 登录学校：这套平台只对应成都文理学院，记住一次后面都用它（登录页有必选的下拉）
 function schoolOf(platform) {
@@ -695,11 +769,15 @@ function childEnv(extra = {}) {
 
 function onFrame(key, payload) {
   try {
+    // 非焦点账号的帧不解析：base64 一帧几十 KB，JSON.parse 纯属白烧 CPU。
+    // 子进程那边已经收到 @@live 0 停了推流，这里只是兜住切换瞬间迟到的几帧。
+    if (key !== focusKey) {
+      lastFrameAt.set(key, Date.now());
+      return;
+    }
     const f = JSON.parse(payload);
     if (!f || !f.b64) return;
     lastFrameAt.set(key, Date.now());
-    // 渲染层只显示当前选中账号；非焦点账号的帧不再跨进程搬运
-    if (key !== focusKey) return;
     // 转成二进制再发：Electron 结构克隆直接传 Uint8Array，比 base64 字符串少 1/3 体积，
     // 渲染端也用 Blob + createImageBitmap 解码，不再每帧拼 data URL / 重新布局 <img>。
     const bytes = Buffer.from(f.b64, 'base64');
@@ -762,7 +840,8 @@ function writeProc(proc, line) {
 }
 function setLive(runKey, on) {
   const r = runs.get(runKey);
-  const proc = r && (r.engine || r.loginProc);
+  const ex = examRuns.get(runKey);
+  const proc = (ex && ex.child) || (r && (r.engine || r.loginProc));
   if (proc) writeProc(proc, '@@live ' + (on ? '1' : '0'));
 }
 // 预览焦点：只有当前选中的账号持续推流，其余账号暂停 screencast，省 CPU/内存/IPC
@@ -991,6 +1070,8 @@ async function beginRun(platform, accountId) {
     return;
   }
   const runKey = runKeyOf(platform, acc);
+  // 同一个账号的考试窗口开着时不能同时刷课：两个 Chrome 用一份 profile 会互相抢锁
+  if (examRuns.has(runKey)) await stopExamRun(runKey, '开始刷课');
   await stopRecordsFor(runKey);
   const r = runOf(runKey, {
     platform,
@@ -1229,6 +1310,12 @@ function finishRun(runKey, exitCode) {
 
 function stopRun(runKey) {
   const r = runs.get(runKey);
+  // 考试窗口独立于刷课引擎：点停止就是明确要关掉它
+  if (examRuns.has(runKey)) {
+    stopExamRun(runKey, '手动停止');
+    if (r) { r.stopping = false; setPhase(runKey, 'idle'); }
+    return;
+  }
   if (!r) return;
   const qi = pendingQueue.findIndex((x) => x.runKey === runKey);
   if (qi >= 0) pendingQueue.splice(qi, 1);
@@ -1281,6 +1368,12 @@ function stopAll(platform) {
       stopRun(runKey);
     }
   }
+  // 考试窗口一起收掉（它的浏览器是隐藏的，不点停止会一直挂着）
+  for (const [runKey, ex] of [...examRuns]) {
+    if (ex.platform !== platform) continue;
+    stopped += 1;
+    stopExamRun(runKey, '全部停止');
+  }
   return { ok: true, stopped };
 }
 
@@ -1290,6 +1383,8 @@ function stopAccount(platform, accountId) {
   const runKey = runKeyOf(platform, acc);
   const r = runs.get(runKey);
   if (r && (r.phase === 'queued' || activeRun(runKey) || (ACTIVE_PHASES.includes(r.phase) && !r.stopping))) stopRun(runKey);
+  // 考试交完卷后按钮也是「停止」：这里把它那个隐藏的浏览器一起收掉
+  if (examRuns.has(runKey)) stopExamRun(runKey, '手动停止');
   return { ok: true };
 }
 
@@ -1347,9 +1442,10 @@ const recordsLoading = new Map();    // runKey -> { since, stage, i, total, text
 const recordsProc = new Map();       // runKey -> child
 const recordsWanted = new Set();     // 界面打开过的账号：跑完自动刷新
 const recordsPending = new Set();    // 运行中的账号：等引擎退了再抓（profile 被占用）
-const recordsQueue = [];             // 并发上限外的排队（每个抓取都要开一个浏览器）
+const recordsQueue = [];             // 并发上限外的排队（纯 HTTP 很轻，只有回退浏览器才吃内存）
 const recordsKilled = new Set();     // 被主动停掉的抓取（开跑前让路，不算失败）
-const RECORDS_MAX = 2;               // 同时最多开两个：再多就是几个 Chrome 一起抢内存
+const recordsFailAt = new Map();     // runKey -> 上次失败时间：失败后 15 秒内不自动重试，别把平台刷成风控
+const RECORDS_MAX = Infinity;        // 不限并发：账号之间互不相干，一个账号也就几门课，排队只会更慢
 
 const recordsFile = (runKey) => logsPath('records-' + previewKey(runKey) + '.json');
 
@@ -1462,6 +1558,7 @@ async function refreshRecords(runKey, opts = {}) {
     bootLog('[records] refresh ' + runKey + ' why=' + (opts.why || '') + ' ' + st);
   }
   if (recordsProc.has(runKey)) return;                 // 已经在抓了
+  if (!opts.force && Date.now() - (recordsFailAt.get(runKey) || 0) < 15000) return;
   const hit = accountByRunKey(runKey);
   if (!hit) return;
   // 已全部学完：不再自动抓（用户手动点刷新才算强制）
@@ -1470,7 +1567,7 @@ async function refreshRecords(runKey, opts = {}) {
   const running = activeRun(runKey);
   if (running) await dumpRunState(runKey);
   recordsPending.delete(runKey);
-  // 只有回退浏览器才需要限制并发；纯 HTTP 不占浏览器，超了也只是排队
+  // 每个账号一个独立进程，彼此不阻塞；只有账号特别多时才排到上限
   if (recordsProc.size >= RECORDS_MAX) {
     if (recordsQueue.indexOf(runKey) < 0) recordsQueue.push(runKey);
     send('records:state', recordsState(runKey));
@@ -1514,6 +1611,7 @@ async function refreshRecords(runKey, opts = {}) {
     recordsLoading.delete(runKey);
     try { child.kill(); } catch (e) {}
     if (payload && payload.ok) {
+      recordsFailAt.delete(runKey);
       const rec = { at: Date.parse(payload.fetchedAt || 0) || Date.now(), data: payload };
       recordsCache.set(runKey, rec);
       try { fs.writeFileSync(recordsFile(runKey), JSON.stringify(payload)); } catch (e) {}
@@ -1524,6 +1622,7 @@ async function refreshRecords(runKey, opts = {}) {
       recordsKilled.delete(runKey);
       // 主动让路给刷课引擎：界面保持原样，不弹错误
     } else {
+      recordsFailAt.set(runKey, Date.now());
       const reason = (payload && payload.reason) || err || 'failed';
       const message = (payload && payload.message) || '';
       // 运行中会话还没刷新好：等这一轮跑完再抓
@@ -1615,8 +1714,9 @@ function flushPendingRecords(runKey) {
 const examsCache = new Map();      // runKey -> { at, data }
 const examsLoading = new Map();    // runKey -> { stage, i, total, text }
 const examsProc = new Map();       // runKey -> child
-const examsQueue = [];             // 等待抓取的账号
-let examsBusy = false;
+const examsQueue = [];             // 等待抓取的账号（保留队列，平常用不到）
+const examsFailAt = new Map();     // runKey -> 上次失败时间
+const EXAMS_MAX = Infinity;        // 纯 HTTP，不占浏览器：所有账号一起读，不排队
 
 const examsFile = (runKey) => logsPath('exams-' + previewKey(runKey) + '.json');
 
@@ -1643,6 +1743,7 @@ function refreshExams(runKey, opts = {}) {
   if (examsQueue.indexOf(runKey) >= 0) return;
   const rec = loadExamsDisk(runKey);
   if (!opts.force && rec && Date.now() - rec.at < 10 * 60000) return;
+  if (!opts.force && Date.now() - (examsFailAt.get(runKey) || 0) < 20000) return;
   if (!accountByRunKey(runKey)) return;
   // 纯 HTTP 不占浏览器：账号正在刷课也照样能读，不会抢 profile
   examsQueue.push(runKey);
@@ -1651,13 +1752,13 @@ function refreshExams(runKey, opts = {}) {
 }
 
 function pumpExams() {
-  if (examsBusy) return;
-  while (examsQueue.length) {
+  // started 是这一轮刚放出去、还没登记进 examsProc 的数量，避免一次把队列全放光
+  let started = 0;
+  while (examsQueue.length && examsProc.size + started < EXAMS_MAX) {
     const runKey = examsQueue.shift();
     if (examsProc.has(runKey) || !accountByRunKey(runKey)) continue;
-    examsBusy = true;
-    runExams(runKey).finally(() => { examsBusy = false; pumpExams(); });
-    return;
+    started += 1;
+    runExams(runKey).then(() => pumpExams(), () => pumpExams());
   }
 }
 
@@ -1706,11 +1807,13 @@ async function runExams(runKey) {
       examsLoading.delete(runKey);
       try { child.kill(); } catch (e) {}
       if (payload && payload.ok) {
+        examsFailAt.delete(runKey);
         const rec = { at: Date.parse(payload.fetchedAt || 0) || Date.now(), data: payload };
         examsCache.set(runKey, rec);
         try { fs.writeFileSync(examsFile(runKey), JSON.stringify(payload)); } catch (e) {}
         send('exams:update', { runKey, at: rec.at, data: payload });
       } else {
+        examsFailAt.set(runKey, Date.now());
         if (!quitting) bootLog('[exams] ' + runKey + ' 失败 reason=' + ((payload && payload.reason) || err || 'failed') + ' tail=' + tail.slice(-1200));
         send('exams:error', {
           runKey,
@@ -1760,8 +1863,249 @@ async function runExams(runKey) {
   });
 }
 
+// —— 自动考试：看得见的窗口 + 模型逐题作答 ——
+// 和刷课引擎分开管：它不写 status-*.json，不改学习进度，只把作答进度通过 IPC 推回来。
+const examRuns = new Map();     // runKey -> { child, platform, nodeId, examId, title, at, state }
+const examDoneFile = (runKey) => logsPath('exam-done-' + previewKey(runKey) + '.json');
+
+function loadExamDone(runKey) {
+  try { return JSON.parse(fs.readFileSync(examDoneFile(runKey), 'utf8')) || null; } catch (e) { return null; }
+}
+function saveExamDone(runKey, rec) {
+  try { fs.writeFileSync(examDoneFile(runKey), JSON.stringify(rec)); } catch (e) {}
+}
+// 平台卡片有时仍显示「开始做题」，但这场我们确实交过卷了：以本地交卷记录为准
+function markExamsDone(data, done) {
+  if (!data || !Array.isArray(data.exams) || !done) return data;
+  const ids = new Set((done.ids || []).map(String).filter(Boolean));
+  if (!ids.size) return data;
+  return Object.assign({}, data, {
+    exams: data.exams.map((x) => {
+      if (!(ids.has(String(x.examId)) || ids.has(String(x.nodeId)))) return x;
+      // 平台还没批的时候我们本地已经有分数了，就以本地的为准
+      const grade = x.grade || done.score || '';
+      return Object.assign({}, x, { status: 'done', statusText: '已完成', grade, localDone: true });
+    }),
+  });
+}
+function examList() {
+  return [...examRuns].map(([runKey, ex]) => ({
+    runKey,
+    platform: ex.platform,
+    platformLabel: siteLabel(ex.platform),
+    title: ex.title,
+    nodeId: ex.nodeId,
+    examId: ex.examId,
+    at: ex.at,
+    state: Object.assign({}, ex.state),
+  }));
+}
+
+async function stopExamRun(runKey, why) {
+  const ex = examRuns.get(runKey);
+  if (!ex) return false;
+  log('[' + runKey + '] 关闭考试窗口' + (why ? '（' + why + '）' : ''));
+  try { if (ex.child) killTree(ex.child.pid); } catch (e) {}
+  examRuns.delete(runKey);
+  send('exam:state', { runKey, state: null, closed: true });
+  pushPet();
+  return true;
+}
+
+// 开考试：AI 没配就回来让界面引导；账号在刷课就先停刷课，窗口让给考试
+async function startExamRun(p = {}) {
+  const runKey = String(p.runKey || '');
+  if (!runKey) return { ok: false, error: '缺少账号' };
+  const hit = accountByRunKey(runKey);
+  if (!hit) return { ok: false, error: '账号不存在' };
+  const ai = loadConfig().ai;
+  if (!aiConfigured(ai)) return { ok: false, needConfig: true, error: '需要先配置 AI' };
+  if (examRuns.has(runKey)) return { ok: false, error: '这个账号的考试窗口已经开着' };
+
+  if (activeRun(runKey)) {
+    log('[' + runKey + '] 考试优先，先停止刷课');
+    stopRun(runKey);
+    const end = Date.now() + 20000;
+    while (activeRun(runKey) && Date.now() < end) await new Promise((r) => setTimeout(r, 300));
+    if (activeRun(runKey)) {
+      const r = runs.get(runKey);
+      try { if (r && r.engine) killTree(r.engine.pid); if (r && r.loginProc) killTree(r.loginProc.pid); } catch (e) {}
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    // 引擎刚退时 Chrome 可能还握着 profile 的锁：给它一点时间收尾
+    await new Promise((r) => setTimeout(r, 900));
+  }
+  await stopRecordsFor(runKey).catch(() => {});
+
+  const cfg = loadConfig();
+  const acc = hit.acc;
+  const pass = lockedKeys.has(runKey) ? '' : decryptAccount(acc);
+  const title = String(p.title || '').slice(0, 60);
+  const args = [path.join(engineDir, 'exam-auto.mjs'), hit.platform];
+  if (p.nodeId) args.push('--node=' + String(p.nodeId));
+  if (p.examId) args.push('--exam=' + String(p.examId));
+  if (p.url) args.push('--url=' + String(p.url));
+  if (title) args.push('--title=' + title);
+
+  let child = null;
+  try {
+    child = spawn(process.execPath, args, {
+      cwd: root,
+      env: childEnv({
+        CDCAS_PROFILE: runKey,
+        CDCAS_HIDDEN: '1',                       // 和刷课一样：窗口不显示，只看预览
+        CDCAS_BROWSER: cfg.browser || 'auto',
+        CDCAS_SCHOOL: schoolOf(hit.platform),
+        // 考试页字多，画面按高码率推：默认 58/1152 太糊
+        CDCAS_PREVIEW_Q: '84',
+        CDCAS_PREVIEW_W: '1600',
+        CDCAS_PREVIEW_FPS: '30',
+      }),
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    });
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+
+  const rec = {
+    child,
+    platform: hit.platform,
+    nodeId: String(p.nodeId || ''),
+    examId: String(p.examId || ''),
+    title,
+    at: Date.now(),
+    state: { phase: 'boot', total: 0, done: 0, submitted: false, error: '' },
+  };
+  examRuns.set(runKey, rec);
+  wireChild(child, runKey);
+  setFocus(runKey);
+  runOf(runKey, { platform: hit.platform, accountId: acc.id, label: acc.remark || acc.username || '', username: acc.username || '' });
+  setPhase(runKey, 'exam');
+  const pushExamState = (extra) => send('exam:state', Object.assign({
+    runKey,
+    nodeId: rec.nodeId,
+    examId: rec.examId,
+    state: Object.assign({}, rec.state),
+  }, extra || {}));
+  pushExamState();
+  pushPet();
+
+  child.on('message', (m) => {
+    if (!m || !m.t) return;
+    if (m.t === 'ready') {
+      try {
+        child.send({
+          t: 'boot',
+          auth: { user: acc.username || '', pass, school: schoolOf(hit.platform) },
+          ai: {
+            format: ai.format,
+            baseUrl: ai.baseUrl,
+            model: ai.model,
+            key: decryptSecret(ai),
+            style: ai.style,
+            temperature: ai.temperature,
+          },
+          autoSubmit: !!ai.autoSubmit,
+          human: ai.human !== false,
+          qMin: ai.human ? ai.qMin : 1,
+          qMax: ai.human ? ai.qMax : 3,
+        });
+      } catch (e) {}
+      return;
+    }
+    if (m.t === 'exam-questions') {
+      rec.state.total = Array.isArray(m.questions) ? m.questions.length : 0;
+      if (m.title && !rec.title) rec.title = String(m.title).slice(0, 60);
+      pushExamState({ questions: m.questions || [] });
+      return;
+    }
+    if (m.t === 'exam-state') {
+      const st = Object.assign({}, m);
+      delete st.t;
+      Object.assign(rec.state, st);
+      pushExamState();
+      pushPet();
+      return;
+    }
+    if (m.t === 'exam-done') {
+      const ids = [rec.examId, rec.nodeId].map(String).filter(Boolean);
+      if (m.score) rec.state.score = String(m.score);
+      saveExamDone(runKey, {
+        at: new Date().toISOString(),
+        examId: rec.examId,
+        nodeId: rec.nodeId,
+        title: rec.title,
+        url: m.url || '',
+        score: rec.state.score || '',
+        ids,
+      });
+      rec.state.submitted = true;
+      // 交完卷就不再是「考试中」：主界面切到完成页，账号行的按钮也不再是停止
+      setPhase(runKey, 'exam-done');
+      log('[' + runKey + '] 考试已交卷' + (rec.title ? '：' + rec.title : ''));
+      pushExamState();
+      setTimeout(() => { try { refreshExams(runKey, { force: true }); } catch (e) {} }, 1500);
+      return;
+    }
+  });
+
+  const doneExit = (code) => {
+    if (examRuns.get(runKey) !== rec) return;
+    examRuns.delete(runKey);
+    const r = runs.get(runKey);
+    if (r) {
+      r.stopping = false;
+      if (!rec.state.submitted) r.reason = rec.state.error || '';
+    }
+    setPhase(runKey, 'idle');
+    pushExamState({ closed: true, code });
+    pushPet();
+    log('[' + runKey + '] 考试窗口已关闭（' + code + '）');
+  };
+  child.on('close', doneExit);
+  child.on('error', (e) => {
+    log('[' + runKey + '] 考试进程启动失败：' + ((e && e.message) || e));
+    rec.state.error = '考试窗口没能启动';
+    doneExit(-1);
+  });
+
+  return { ok: true, runKey };
+}
+
+// 打开软件就先把各账号的记录与考试读一遍：面板点开时数据已经在，不用临时等。
+// 按需：没密码的跳过、已全部完成的记录跳过、考试缓存还新也跳过。
+function warmUpReads() {
+  const cfg = loadConfig();
+  const jobs = [];
+  for (const platform of platformKeys(cfg)) {
+    for (const acc of accountsOf(cfg, platform)) {
+      const runKey = runKeyOf(platform, acc);
+      if (!hasAccountPassword(acc) || lockedKeys.has(runKey)) continue;
+      jobs.push(runKey);
+    }
+  }
+  if (!jobs.length) return;
+  log('[预热] 读取 ' + jobs.length + ' 个账号的学习记录与考试');
+  // 仍然全部并发，只是按 80ms 错峰发出：一次性齐发会瞬间拉起一串登录进程，
+  // 开屏那几秒反而被抢 CPU 和连接数，逐条发出总耗时几乎一样，界面更跟手
+  let at = 0;
+  for (const runKey of jobs) {
+    setTimeout(() => refreshRecords(runKey, { why: '启动预读' }).catch(() => {}), at);
+    at += 80;
+  }
+  at = 0;
+  for (const runKey of jobs) {
+    setTimeout(() => refreshExams(runKey, { why: '启动预读' }), at);
+    at += 80;
+  }
+}
+
 // screencast 是主通道；文件预览只在 screencast 不可用/超时时兜底
 function pollPreview() {
+  // 正常路径下 screencast 一直在出帧，这里每秒扫目录纯属浪费：
+  // 只有焦点账号超过 8 秒没帧时才去翻文件兜底
+  if (focusKey && lastFrameAt.has(focusKey) && Date.now() - lastFrameAt.get(focusKey) < 8000) return;
   let files = [];
   try { files = fs.readdirSync(path.join(dataHome, 'logs')).filter((f) => /^preview-.+\.jpg$/.test(f)); } catch (e) { return; }
   for (const f of files) {
@@ -1991,6 +2335,8 @@ function registerIpc() {
       ocrAuto: cfg.ocrAuto !== false,
       platforms: platformEntries(),
       ocr: ocrForRenderer(),
+      ai: aiForRenderer(),
+      exams: examList(),
     };
   });
 
@@ -2031,6 +2377,7 @@ function registerIpc() {
           at: rec ? rec.at : 0,
           summary: rec && rec.data ? rec.data.summary : null,
           live: !!(rec && rec.data && rec.data.live),
+          auto: ((statusCache.get(runKey) || {}).obj || {}).auto || null,
           state: recordsState(runKey),
         });
       }
@@ -2050,6 +2397,8 @@ function registerIpc() {
       for (const acc of list) {
         const runKey = runKeyOf(platform, acc);
         const rec = loadExamsDisk(runKey);
+        const data = rec && rec.data ? markExamsDone(rec.data, loadExamDone(runKey)) : null;
+        const ex = examRuns.get(runKey);
         accounts.push({
           runKey,
           platform,
@@ -2058,7 +2407,8 @@ function registerIpc() {
           remark: acc.remark || '',
           active: activeRun(runKey),
           at: rec ? rec.at : 0,
-          exams: rec && rec.data ? rec.data.exams : null,
+          exams: data ? data.exams : null,
+          exam: ex ? Object.assign({ runKey, title: ex.title, nodeId: ex.nodeId, examId: ex.examId }, ex.state) : null,
           state: examsState(runKey),
         });
       }
@@ -2076,8 +2426,105 @@ function registerIpc() {
       // 没有缓存就自动读一次；缓存超过 10 分钟就顺手刷新，避免看到过期的考试时间
       if (!rec || force || Date.now() - rec.at > 10 * 60000) refreshExams(runKey, { force });
     }
-    return { ok: true, at: rec ? rec.at : 0, data: rec ? rec.data : null, state: st };
+    const ex = examRuns.get(runKey);
+    return {
+      ok: true,
+      at: rec ? rec.at : 0,
+      data: rec ? markExamsDone(rec.data, loadExamDone(runKey)) : null,
+      state: st,
+      exam: ex ? Object.assign({ runKey, title: ex.title, nodeId: ex.nodeId, examId: ex.examId }, ex.state) : null,
+    };
   });
+
+  // —— 模型配置：key 加密存盘，只回传“有没有配”，不回传明文 ——
+  ipcHandle('ai:save', (e, p) => {
+    const cur = loadConfig().ai;
+    const next = Object.assign({}, cur);
+    if (p && typeof p === 'object') {
+      if ('preset' in p) next.preset = String(p.preset || 'custom').slice(0, 40);
+      if ('format' in p) next.format = ['openai', 'anthropic', 'gemini'].includes(p.format) ? p.format : 'openai';
+      if ('baseUrl' in p) next.baseUrl = String(p.baseUrl || '').trim().slice(0, 300);
+      if ('model' in p) next.model = String(p.model || '').trim().slice(0, 120);
+      if ('autoSubmit' in p) next.autoSubmit = !!p.autoSubmit;
+      if ('style' in p) next.style = ANSWER_STYLES.some((x) => x.id === p.style) ? p.style : 'plain';
+      if ('human' in p) next.human = p.human !== false;
+      if ('qMin' in p) next.qMin = clamp(Number(p.qMin) || 5, 2, 300);
+      if ('qMax' in p) next.qMax = clamp(Number(p.qMax) || 30, 3, 600);
+      if (next.qMax < next.qMin) next.qMax = next.qMin;
+      if (p.clearKey) { next.keyEnc = ''; next.keyPlain = ''; }
+      // 换了接口地址，之前拉回来的模型列表就不作数了
+      if ('baseUrl' in p && String(p.baseUrl || '').trim() !== String(cur.baseUrl || '')) next.models = [];
+      if (typeof p.key === 'string' && p.key.trim()) {
+        const enc = encryptSecret(p.key.trim());
+        next.keyEnc = enc.keyEnc;
+        next.keyPlain = enc.keyPlain;
+      }
+    }
+    saveConfig({ ai: next });
+    return Object.assign({ ok: true }, aiForRenderer());
+  });
+
+  // 连通性测试用当前表单里的值（还没保存也能试），key 留空就用已存的
+  ipcHandle('ai:test', async (e, p) => {
+    const cur = loadConfig().ai;
+    const pick = (k, d) => (p && p[k] != null && p[k] !== '' ? String(p[k]) : d);
+    const key = p && typeof p.key === 'string' && p.key.trim() ? p.key.trim() : decryptSecret(cur);
+    const use = {
+      format: pick('format', cur.format),
+      baseUrl: pick('baseUrl', cur.baseUrl),
+      model: pick('model', cur.model),
+      key,
+    };
+    const r = await callAI({
+      format: use.format,
+      baseUrl: use.baseUrl,
+      model: use.model,
+      key: use.key,
+      system: '你是接口连通性检测助手。',
+      user: '只回复两个字：正常',
+      maxTokens: 32,
+      temperature: 0,
+      timeoutMs: 30000,
+    });
+    // 顺手把平台真实的模型列表取回来：各家改模型名比改文档快，内置列表迟早会旧
+    let models = [];
+    try {
+      const lm = await listModels({ format: use.format, baseUrl: use.baseUrl, key: use.key });
+      if (lm && lm.ok) models = lm.models;
+    } catch (err) {}
+    if (models.length) {
+      const cfg = loadConfig();
+      cfg.ai = Object.assign({}, cfg.ai, { models });
+      saveConfig(cfg);
+    }
+    if (r.ok) return { ok: true, ms: r.ms, message: '连接正常，用时 ' + r.ms + ' 毫秒', sample: String(r.text).slice(0, 20), model: use.model, models };
+    return {
+      ok: false,
+      ms: r.ms,
+      message: (AI_ERROR_TEXT[r.reason] || '调用失败') + (r.message ? '（' + r.message + '）' : ''),
+      model: use.model,
+      models,
+    };
+  });
+
+  // 只有用户点「查看」时把明文交回界面（本机渲染层，可信来源），不进日志、不进配置
+  ipcHandle('ai:reveal', () => ({ ok: true, key: decryptSecret(loadConfig().ai) }));
+
+  // —— 自动考试 ——
+  ipcHandle('exam:start', (e, p) => startExamRun(p || {}));
+  ipcHandle('exam:cmd', (e, p) => {
+    const runKey = String((p && p.runKey) || '');
+    const ex = examRuns.get(runKey);
+    if (!ex || !ex.child || typeof ex.child.send !== 'function') return { ok: false, error: '没有进行中的考试' };
+    try { ex.child.send({ t: 'cmd', cmd: String((p && p.cmd) || '') }); } catch (err) { return { ok: false, error: '指令没有送到' }; }
+    return { ok: true };
+  });
+  ipcHandle('exam:stop', async (e, p) => {
+    const runKey = String((p && p.runKey) || '');
+    const ok = await stopExamRun(runKey, '手动关闭');
+    return ok ? { ok: true } : { ok: false, error: '没有正在进行的考试' };
+  });
+  ipcHandle('exam:list', () => ({ ok: true, runs: examList() }));
 
   ipcHandle('records:load', (e, p) => {
     const runKey = String((p && p.runKey) || '');
@@ -2327,7 +2774,9 @@ function registerIpc() {
     if (!trustedSender(e)) return;
     if (!p || !p.run) return;
     const r = runs.get(p.run);
-    const proc = r && (r.engine || r.loginProc);
+    const ex = examRuns.get(p.run);
+    // 考试窗口也吃预览上的点击/键盘：它没有 engine，走考试子进程的 stdin
+    const proc = (ex && ex.child) || (r && (r.engine || r.loginProc));
     if (!proc || !proc.stdin || !proc.stdin.writable) return;
     try { proc.stdin.write('@@in ' + JSON.stringify(p.ev || {}) + '\n'); } catch (err) {}
   });
@@ -2404,7 +2853,9 @@ function runExamProbe() {
     let child = null;
     try {
       const script = process.env.CDCAS_EXAM_SCRIPT || 'exam.mjs';
-      child = spawn(process.execPath, [path.join(engineDir, script), platform], {
+      // 探查脚本的额外参数（--course=、--enter 等），诊断入口专用
+      const extra = String(process.env.CDCAS_EXAM_ARGS || '').split(/\s+/).filter(Boolean);
+      child = spawn(process.execPath, [path.join(engineDir, script), platform, ...extra], {
         cwd: root,
         env: childEnv({
           CDCAS_PROFILE: runKey,
@@ -2826,6 +3277,7 @@ if (PROBE) {
       if (r.loginProc) { try { killTree(r.loginProc.pid); } catch (e) {} }
     }
     for (const child of recordsProc.values()) { try { killTree(child.pid); } catch (e) {} }
+    for (const ex of examRuns.values()) { try { if (ex.child) killTree(ex.child.pid); } catch (e) {} }
     if (ocrState.owned && ocrState.pid) killPid(ocrState.pid);
     if (cloak) cloak.stop();
   });
@@ -2877,8 +3329,11 @@ if (PROBE) {
     if (SMOKE) { runSmoke(); return; }
     // 打开软件就把 OCR 拉起来，并自检账号密码能否解开（解不开的用旧密钥自动恢复）
     selfCheckVault().catch((e) => bootLog('vault check fail ' + (e && e.message || e)));
-    if (loadConfig().ocrAuto !== false) startOcr();
-    else setOcrState({ state: 'off', base: '', reason: 'disabled' });
+    // 记录/考试若需重新登录，验证码要交给 OCR：等它起来再预读，免得白跑一次登录
+    const ocrReady = loadConfig().ocrAuto !== false
+      ? startOcr().catch(() => null)
+      : Promise.resolve(setOcrState({ state: 'off', base: '', reason: 'disabled' }));
+    ocrReady.then(() => setTimeout(warmUpReads, 600));
   });
 
   app.on('activate', () => { if (!win) createWindow(); });

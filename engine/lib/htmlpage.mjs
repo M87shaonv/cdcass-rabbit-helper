@@ -131,17 +131,27 @@ export function parseExamCard(html) {
   const startText = strip((src.match(/(?:开始时间|开放时间)\s*[:：]\s*([0-9]{4}[^<]{0,30})/) || [])[1] || '');
   const endText = strip((src.match(/(?:结束时间|截止时间)\s*[:：]\s*([0-9]{4}[^<]{0,30})/) || [])[1] || '');
   const score = ((src.match(/总分\s*[:：]\s*([\d.]+)/) || [])[1] || '').trim();
-  const statusText = strip((src.match(/class=["'][^"']*detmain-stard[^"']*["'][\s\S]{0,600}?<a\b[^>]*>([\s\S]*?)<\/a>/i) || [])[1] || '');
+  // 状态按钮所在的那一块：有的平台按钮是 <a>，有的是纯文字，统一取容器文本再判断
+  const starIdx = src.search(/class=["'][^"']*detmain-stard/i);
+  const starBox = starIdx >= 0 ? strip(src.slice(starIdx, starIdx + 900)) : '';
+  const linkText = strip((src.match(/class=["'][^"']*detmain-stard[^"']*["'][\s\S]{0,700}?<a\b[^>]*>([\s\S]*?)<\/a>/i) || [])[1] || '');
+  const statusText = (linkText || starBox.slice(0, 20)).trim();
   const href = ((src.match(/href=["'](\/user\/exam\?[^"']+)["']/i) || [])[1] || '').replace(/&amp;/g, '&');
 
   const startAt = toIso(startText);
   const endAt = toIso(endText, '23:59:59');
-  const btn = statusText.replace(/\s+/g, '');
+  // 成绩：交完卷、平台批完之后卡片上会多一行「成绩：85」之类的文本
+  const gradeBox = strip(starBox);
+  const grade = ((src.match(/(?:成绩|得分)\s*[:：]\s*([\d.]+)/) || [])[1] || '').trim()
+    || ((gradeBox.match(/(?:成绩|得分)\s*[:：]?\s*([\d.]+)/) || [])[1] || '').trim();
+  const btn = (statusText + ' ' + starBox.slice(0, 260)).replace(/\s+/g, '');
   const now = Date.now();
   let status = 'unknown';
-  if (/已完成|已交卷|已阅卷|已结束/.test(btn)) status = 'done';
-  else if (/考试中|进行中|继续考试/.test(btn)) status = 'ongoing';
-  else if (/未开始|未开放/.test(btn)) status = 'pending';
+  // 交过卷的按钮文案各平台不一样：已完成 / 已交卷 / 待批阅 / 考试回顾 / 查看成绩
+  if (/已完成|已交卷|已阅卷|已考试|已参加|待批阅|考试回顾|查看成绩|查看解析|查看试卷|再次考试|重新考试|已提交/.test(btn)) status = 'done';
+  else if (/继续考试|继续作答|考试中|进行中/.test(btn)) status = 'ongoing';
+  else if (/未开始|未开放|尚未开始/.test(btn)) status = 'pending';
+  else if (/已结束|已截止|已关闭/.test(btn)) status = 'closed';
   else if (startAt && now < Date.parse(startAt)) status = 'pending';
   else if (endAt && now > Date.parse(endAt)) status = 'closed';
   else if (startAt && endAt) status = 'open';
@@ -149,5 +159,5 @@ export function parseExamCard(html) {
   // 三个字段全空说明命中的是空壳模板（视频节点页也有这个容器），不算考试
   if (!title && !startAt && !/\/user\/exam\?/.test(src)) return null;
 
-  return { title, startAt, endAt, startText, endText, score, status, statusText, href };
+  return { title, startAt, endAt, startText, endText, score, grade, status, statusText, href };
 }
