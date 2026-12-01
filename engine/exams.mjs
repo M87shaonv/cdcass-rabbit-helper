@@ -1,16 +1,20 @@
 // 考试时间抓取：把每门课目录最下方的「考试」节点读出来，只取标题、起止时间、总分、状态。
 //
-// 严格只读：只打开考试节点页（平台在这里显示考试信息卡），不点「开始考试」、不进入答题、
-// 不提交答案。目的是让界面能提前看到各平台各课程的考试安排，不错过、也不误触。
+// 全程纯 HTTP，不启动浏览器：会话 cookie 直接带上，首页拿课程 → 节点页拿目录 →
+// 考试节点页拿信息卡。考试卡片是服务端渲染的，字段在首屏 HTML 里就有。
+// cookie 失效时用账号密码走一次 HTTP 登录（验证码交本地 OCR），成功即写回快照。
+// 账号正在刷课时不自己登录，只读引擎刚落盘的会话，避免互相挤下线。
+//
+// 严格只读：只 GET 节点页，不点「开始考试」、不进入答题、不提交答案。
 //
 // 输出：
 //   @@prog {"stage":"course","i":1,"total":3,"text":"实验室安全教育"}
 //   @@exams {"ok":true,"exams":[{courseId,courseTitle,title,startAt,endAt,score,status,nodeId}]}
-import { resolveSite, profileDir } from './sites.mjs';
-import { launchHeaded } from './lib/browser.mjs';
-import { loadState, saveState } from './lib/session.mjs';
-import { autoLogin, sessionProblem, dismissPopups } from './lib/auth-flow.mjs';
-import { readCourses } from './lib/courses.mjs';
+import { resolveSite } from './sites.mjs';
+import { openSession, looksLoginPage } from './lib/net.mjs';
+import { httpLogin } from './lib/login-http.mjs';
+import { parseCourses, parseCatalog, pickExamNodes, parseExamCard } from './lib/htmlpage.mjs';
+import { fetchRecordPageHttp } from './lib/study.mjs';
 import { ensureOcr } from './lib/ocr.mjs';
 import { sleep } from './lib/util.mjs';
 
@@ -23,8 +27,9 @@ const opt = (name) => {
 
 const site = resolveSite(platform);
 const profile = process.env.CDCAS_PROFILE || site.key;
-const hiding = process.env.CDCAS_HIDDEN === '1';
 const limit = Number(opt('limit')) || 0;
+// 账号正在刷课：只读不登录，避免把正在跑的会话挤下线
+const running = process.env.CDCAS_RUNNING === '1';
 
 const log = (m) => console.log('[' + new Date().toISOString().slice(11, 19) + '] ' + m);
 const prog = (obj) => console.log('@@prog ' + JSON.stringify(obj));
@@ -51,246 +56,155 @@ async function askCreds() {
   });
 }
 
-let ctx = null;
-async function closeAll() {
-  try { if (ctx) await ctx.close(); } catch (e) {}
-  ctx = null;
+// 考试卡里的 examId：后面接 AI 做题要用（现在只登记）
+function examIdOf(href) {
+  const m = String(href || '').match(/[?&]examId=(\d+)/);
+  return m ? m[1] : '';
 }
 
-const pad = (n) => String(n).padStart(2, '0');
-function toIso(text) {
-  const m = String(text || '').match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/);
-  if (!m) return '';
-  return m[1] + '-' + pad(m[2]) + '-' + pad(m[3]) + 'T' + pad(m[4]) + ':' + m[5] + ':' + (m[6] || '00');
+// 课程页只有「继续学习」一个节点链接，它就是目录入口；万一没有就从记录接口取第一个节点
+async function catalogEntry(client, courseId) {
+  const r = await client.get('/user/course?courseId=' + courseId, {
+    referer: site.origin + '/user/index?kind=run',
+  });
+  if (!r.status) throw new Error('网络不可用');
+  if (looksLoginPage(r.text)) throw new Error('登录已失效');
+  const m = r.text.match(/href=["'][^"']*\/user\/node\?[^"']*\bnodeId=(\d+)[^"']*["']/i);
+  if (m) return m[1];
+  const rec = await fetchRecordPageHttp(client, courseId, { page: 1 }).catch(() => null);
+  const first = rec && rec.list && rec.list[0];
+  return first ? first.nodeId : '';
 }
 
-// 从考试信息卡里读字段：有的平台用标签文本，有的直接是表格
-function parseExamText(text, btnText) {
-  const t = String(text || '').replace(/\r/g, '');
-  const grab = (re) => {
-    const m = t.match(re);
-    return m ? String(m[1] || '').replace(/\s+/g, ' ').trim() : '';
-  };
-  const cut = (v) => String(v || '').split(/\s*(?:未开始|进行中|考试中|已结束|已完成|已交卷|继续考试|开始时间|结束时间|总分)\s*[:：]?/)[0].trim();
-  const rawTitle = grab(/考试标题\s*[:：]\s*([^\n]+)/) || grab(/试卷名称\s*[:：]\s*([^\n]+)/);
-  const title = cut(rawTitle);
-  const start = String(grab(/开始时间\s*[:：]\s*([^\n]+)/)).split(/\s*结束时间/)[0].trim();
-  const end = String(grab(/结束时间\s*[:：]\s*([^\n]+)/)).split(/\s*总分/)[0].trim();
-  const score = grab(/总分\s*[:：]\s*([\d.]+)/);
-  const btn = String(btnText || '').replace(/\s+/g, '');
-  const now = Date.now();
-  const s = toIso(start);
-  const e = toIso(end);
-  let status = 'unknown';
-  if (/已完成|已交卷|已阅卷|已结束/.test(btn)) status = 'done';
-  else if (/考试中|进行中|继续考试/.test(btn)) status = 'ongoing';
-  else if (/未开始|未开放/.test(btn)) status = 'pending';
-  else if (s && now < Date.parse(s)) status = 'pending';
-  else if (e && now > Date.parse(e)) status = 'closed';
-  else if (s && e) status = 'open';
-  return { title, startAt: s, endText: start, endAt: e, endEndText: end, score, button: btn, status };
-}
-
-async function readExamCard(page) {
-  return page.evaluate(() => {
-    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-    // 找含「考试标题」的最小容器，避开整页导航文字
-    let box = null;
-    const all = Array.from(document.querySelectorAll('div,section,li,dl,table'));
-    for (const el of all) {
-      const t = el.innerText || '';
-      if (!/考试标题|试卷名称/.test(t)) continue;
-      // 优先取同时含起止时间的卡片；只有标题的容器会漏掉时间
-      if (!/开始时间/.test(t) && !/结束时间/.test(t)) continue;
-      if (!box || t.length < (box.innerText || '').length) box = el;
-    }
-    if (!box) {
-      for (const el of all) {
-        const t = el.innerText || '';
-        if (!/考试标题|试卷名称/.test(t)) continue;
-        if (!box || t.length < (box.innerText || '').length) box = el;
-      }
-    }
-    const btnEls = Array.from(document.querySelectorAll('a,button,span,div'))
-      .filter((el) => {
-        const t = clean(el.innerText || el.textContent);
-        return t && t.length <= 8 && /未开始|进行中|考试中|已结束|已完成|已交卷|继续考试|开始考试/.test(t);
-      });
-    return {
-      text: box ? clean(box.innerText).slice(0, 800) : '',
-      pageText: clean(document.body.innerText).slice(0, 2000),
-      html: box ? box.outerHTML.slice(0, 2500) : '',
-      button: btnEls.length ? clean(btnEls[0].innerText || btnEls[0].textContent) : '',
-    };
-  }).catch(() => null);
-}
-
-// 进入节点页（课程页只有「继续学习」按钮，目录在节点页）
-async function openCatalog(page, courseId) {
-  await page.goto(site.origin + '/user/course?courseId=' + courseId, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
-  await sleep(400);
-  await dismissPopups(page).catch(() => {});
-  if (await page.$('.detmain-navlist')) return true;
-  const go = await page.$('a.btn1[href*="/user/node"]') || await page.$('a[href*="/user/node"][class*="btn"]');
-  if (!go) return false;
-  await go.click({ timeout: 5000 }).catch(() => {});
-  await page.waitForSelector('.detmain-navlist', { timeout: 12000 }).catch(() => {});
-  await sleep(500);
-  return !!(await page.$('.detmain-navlist'));
-}
-
-// 目录里「考试」分组下的节点：文本或分组名命中考试/测验/考核
-async function readExamNodes(page) {
-  return page.evaluate(() => {
-    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-    const nodes = [];
-    for (const group of document.querySelectorAll('.detmain-navlist .group')) {
-      const nameEl = group.querySelector('.name');
-      const gname = clean(nameEl && nameEl.textContent);
-      const isExamGroup = /考试|测验|考核|测评/.test(gname);
-      for (const a of group.querySelectorAll('a[href*="/user/node"]')) {
-        const t = clean(a.textContent);
-        const m = /nodeId=(\d+)/.exec(a.getAttribute('href') || '');
-        if (!m) continue;
-        if (!isExamGroup && !/考试|测验|考核|测评/.test(t)) continue;
-        nodes.push({ nodeId: m[1], text: t.slice(0, 60), group: gname.slice(0, 40) });
-      }
-    }
-    return nodes;
-  }).catch(() => []);
-}
-
-async function main() {
-  await askCreds();
-  const ocrOn = process.env.CDCAS_OCR !== '0';
-  const ocr = ocrOn ? await ensureOcr({ waitMs: 15000 }).catch(() => ({ ok: false })) : { ok: false, disabled: true };
-
-  try {
-    ctx = await launchHeaded(profileDir(profile), { hidden: hiding });
-  } catch (e) {
-    out({ ok: false, reason: /already in use|正在使用|ProcessSingleton/i.test(String(e && e.message || e)) ? 'busy' : 'launch-failed', message: String(e && e.message || e).slice(0, 200) });
-    return 3;
-  }
-  const page = ctx.pages()[0] || (await ctx.newPage());
-  page.setDefaultTimeout(30000);
-
-  const saved = await loadState(profile);
-  if (saved) {
-    try {
-      if (saved.cookies && saved.cookies.length) await ctx.addCookies(saved.cookies);
-      for (const o of saved.origins || []) {
-        if (!String(o.origin || '').startsWith(site.origin)) continue;
-        await ctx.addInitScript((items) => {
-          for (const it of items) { try { localStorage.setItem(it.name, it.value); } catch (e) {} }
-        }, o.localStorage || []);
-      }
-    } catch (e) { log('会话恢复失败：' + (e && e.message || e)); }
-  }
-
-  let ok = false;
-  for (let i = 0; i < 3 && !ok; i++) {
-    try {
-      await page.goto(site.origin + '/user/index?kind=run', { waitUntil: 'domcontentloaded', timeout: 45000 });
-      ok = true;
-    } catch (e) {
-      log('打开首页失败（' + String(e.message || e).split('\n')[0].slice(0, 80) + '）');
-      await sleep(2000 * (i + 1));
-    }
-  }
-  if (!ok) { out({ ok: false, reason: 'network' }); return 4; }
-
-  let prob = await sessionProblem(page);
-  if (prob.kind) {
-    log('登录态失效，尝试自动登录');
-    if (!credUser || !credPass) { out({ ok: false, reason: 'need-login' }); return 5; }
-    const r = await autoLogin(page, {
-      origin: site.origin, user: credUser, pass: credPass, ocr,
-      log, schoolId: credSchool, manualMs: 45000,
-    }).catch((e) => ({ ok: false, message: String(e && e.message || e) }));
-    if (!r.ok) { out({ ok: false, reason: 'need-login', message: r.message || r.reason || '' }); return 5; }
-    try { await saveState(profile, await ctx.storageState()); } catch (e) {}
-    await page.goto(site.origin + '/user/index?kind=run', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
-  }
-  await dismissPopups(page).catch(() => {});
-
-  prog({ stage: 'list', i: 1, total: 1, text: '读取课程列表' });
-  let courses = [];
-  for (let i = 0; i < 3 && !courses.length; i++) {
-    courses = await readCourses(page).catch(() => []);
-    if (!courses.length) await sleep(1200);
-  }
-  if (!courses.length) { out({ ok: false, reason: 'no-courses' }); return 6; }
-  if (limit > 0) courses = courses.slice(0, limit);
-  log('课程 ' + courses.length + ' 门');
-
+async function collectExams(client, courses) {
   const exams = [];
   let anyExam = false;
+  let authFail = false;
+
   for (let i = 0; i < courses.length; i++) {
     const c = courses[i];
     prog({ stage: 'course', i: i + 1, total: courses.length, text: c.title });
     try {
-      const hasNav = await openCatalog(page, c.courseId);
-      if (!hasNav) { continue; }
-      const nodes = await readExamNodes(page);
+      const entry = await catalogEntry(client, c.courseId);
+      if (!entry) { log('《' + c.title + '》没有目录入口'); continue; }
+      const node = await client.get('/user/node?nodeId=' + entry, {
+        referer: site.origin + '/user/course?courseId=' + c.courseId,
+      });
+      if (!node.status) throw new Error('网络不可用');
+      if (looksLoginPage(node.text)) throw new Error('登录已失效');
+      const nodes = pickExamNodes(parseCatalog(node.text));
       if (!nodes.length) { log('《' + c.title + '》没有考试节点'); continue; }
       anyExam = true;
+
       for (const n of nodes) {
-        await page.goto(site.origin + '/user/node?nodeId=' + n.nodeId, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
-        await sleep(600);
-        const card = await readExamCard(page);
-        if (!card) continue;
-        const info = parseExamText(card.text || '', card.button);
-        if (!info.startAt && card.pageText) {
-          const alt = parseExamText(card.pageText, card.button);
-          Object.assign(info, { startAt: alt.startAt, endAt: alt.endAt, startText: alt.endText, endText: alt.endEndText, score: alt.score, title: info.title || alt.title });
-        }
-        const item = {
+        const r = await client.get('/user/node?nodeId=' + n.nodeId, {
+          referer: site.origin + '/user/node?nodeId=' + entry,
+        });
+        const card = r.status ? parseExamCard(r.text) : null;
+        exams.push({
           platform: site.key,
           courseId: c.courseId,
           courseTitle: c.title,
           nodeId: n.nodeId,
-          title: info.title || n.text,
-          startAt: info.startAt,
-          endAt: info.endAt,
-          startText: info.endText,
-          endText: info.endEndText,
-          score: info.score,
-          status: info.status,
-          statusText: info.button,
-        };
-        // 卡片没解析出时间时，至少把节点名留下，界面上还能看到「有考试」
-        exams.push(item);
-        log('考试《' + item.title + '》' + (item.startAt || '?') + ' → ' + (item.endAt || '?') + ' ' + (item.status || ''));
+          examId: examIdOf(card && card.href),
+          title: (card && card.title) || n.text,
+          startAt: (card && card.startAt) || '',
+          endAt: (card && card.endAt) || '',
+          startText: (card && card.startText) || '',
+          endText: (card && card.endText) || '',
+          score: (card && card.score) || '',
+          status: (card && card.status) || 'unknown',
+          statusText: (card && card.statusText) || '',
+        });
+        await sleep(120);
       }
     } catch (e) {
-      log('《' + c.title + '》读取失败：' + (e && e.message || e).slice(0, 100));
+      const msg = String((e && e.message) || e).slice(0, 80);
+      log('《' + c.title + '》读取失败：' + msg);
+      if (/登录/.test(msg)) { authFail = true; break; }
     }
   }
+  return { exams, anyExam, authFail };
+}
 
-  try { await saveState(profile, await ctx.storageState()); } catch (e) {}
-  out({
-    ok: true,
-    platform: site.key,
-    platformName: site.name,
-    origin: site.origin,
-    account: credUser,
-    fetchedAt: new Date().toISOString(),
-    courses: courses.length,
-    hasExam: anyExam,
-    exams,
-  });
-  return 0;
+async function fetchAll(client) {
+  prog({ stage: 'list', i: 1, total: 1, text: '读取课程列表' });
+  let home = await client.get('/user/index?kind=run');
+  if (!home.status) return { reason: 'network' };
+  if (looksLoginPage(home.text)) return { reason: 'need-login' };
+  let courses = parseCourses(home.text);
+  if (!courses.length) {
+    await sleep(700);
+    home = await client.get('/user/index?kind=run');
+    courses = parseCourses(home.text);
+  }
+  if (!courses.length) return { reason: looksLoginPage(home.text) ? 'need-login' : 'no-courses' };
+  if (limit > 0) courses = courses.slice(0, limit);
+  log('课程 ' + courses.length + ' 门');
+
+  const { exams, anyExam, authFail } = await collectExams(client, courses);
+  if (authFail) return { reason: 'need-login' };
+  return {
+    payload: {
+      ok: true,
+      platform: site.key,
+      platformName: site.name,
+      origin: site.origin,
+      account: credUser,
+      fetchedAt: new Date().toISOString(),
+      source: 'http',
+      courses: courses.length,
+      hasExam: anyExam,
+      exams,
+    },
+  };
+}
+
+async function main() {
+  await askCreds();
+
+  const client = await openSession(profile, site.origin);
+  if (!client.hasCookies) log('没有可用的登录态快照');
+  else log('使用会话 cookie 直接请求平台');
+
+  let r = await fetchAll(client);
+
+  if (r.reason === 'need-login' || r.reason === 'no-session') {
+    if (running) {
+      out({ ok: false, reason: 'need-login', message: '登录态正在刷新，稍后自动重试' });
+      return 5;
+    }
+    log('登录态已失效，用账号密码直接登录（不开浏览器）');
+    prog({ stage: 'login', i: 1, total: 1, text: '登录态失效，正在重新登录' });
+    const ocrOn = process.env.CDCAS_OCR !== '0';
+    const ocr = ocrOn ? await ensureOcr({ waitMs: 15000 }).catch(() => ({ ok: false })) : { ok: false, disabled: true };
+    const lg = await httpLogin(client, { user: credUser, pass: credPass, ocr, log });
+    if (!lg.ok) {
+      out({
+        ok: false,
+        reason: lg.reason === 'credentials' ? 'credentials' : 'need-login',
+        message: lg.message || '登录未通过',
+      });
+      return 5;
+    }
+    log('HTTP 登录成功，重新读取');
+    await client.save();
+    r = await fetchAll(client);
+  }
+
+  await client.save();
+  if (r.payload) { out(r.payload); return 0; }
+  out({ ok: false, reason: r.reason || 'failed', message: '读取失败' });
+  return r.reason === 'network' ? 4 : 5;
 }
 
 let code = 1;
 try {
   code = await main();
 } catch (e) {
-  log('抓取异常：' + (e && e.message || e));
-  out({ ok: false, reason: 'error', message: String(e && e.message || e).slice(0, 200) });
+  log('抓取异常：' + ((e && e.message) || e));
+  out({ ok: false, reason: 'error', message: String((e && e.message) || e).slice(0, 200) });
   code = 1;
-} finally {
-  await closeAll();
 }
 process.exitCode = code;
 setTimeout(() => process.exit(code), 3000).unref();

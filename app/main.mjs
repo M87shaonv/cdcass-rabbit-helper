@@ -463,6 +463,28 @@ function activeKeys() {
   return out;
 }
 
+// 让正在刷课的引擎把当前浏览器会话立刻落盘，供记录/考试直接复用。
+// 这样运行中的账号永远是拿最新 cookie 读数据，不用另开浏览器、也不会互踢。
+function dumpRunState(runKey, timeoutMs = 5000) {
+  const r = runs.get(runKey);
+  const child = r && r.engine;
+  if (!child || typeof child.send !== 'function') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let done = false;
+    const fin = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(tm);
+      try { child.off('message', onMsg); } catch (e) {}
+      resolve(v);
+    };
+    const onMsg = (m) => { if (m && m.t === 'state-dumped') fin(!!m.ok); };
+    const tm = setTimeout(() => fin(false), timeoutMs);
+    try { child.on('message', onMsg); } catch (e) { fin(false); return; }
+    try { child.send({ t: 'dump-state' }); } catch (e) { fin(false); }
+  });
+}
+
 function petSummary() {
   const items = [];
   for (const [runKey, r] of runs) {
@@ -1432,8 +1454,8 @@ function recordsState(runKey) {
   };
 }
 
-// 抓取一个账号：运行中不抢 profile，先挂起等引擎退出
-function refreshRecords(runKey, opts = {}) {
+// 抓取一个账号：纯 HTTP，不占浏览器；运行中先让引擎把会话落盘
+async function refreshRecords(runKey, opts = {}) {
   if (!runKey) return;
   if (process.env.CDCAS_DEBUG_RECORDS === '1') {
     const st = (new Error().stack || '').split('\n').slice(2, 4).map((x) => x.trim()).join(' <- ');
@@ -1444,14 +1466,11 @@ function refreshRecords(runKey, opts = {}) {
   if (!hit) return;
   // 已全部学完：不再自动抓（用户手动点刷新才算强制）
   if (!opts.force && recordsAllDone(runKey)) return;
-  if (activeRun(runKey)) {
-    // 运行中不抢 profile：引擎自己会推 live 快照，界面已经是实时的
-    recordsPending.add(runKey);
-    send('records:state', recordsState(runKey));
-    return;
-  }
+  // 运行中也能读：先让引擎把当前会话落盘，再走纯 HTTP，不碰 profile
+  const running = activeRun(runKey);
+  if (running) await dumpRunState(runKey);
   recordsPending.delete(runKey);
-  // 每个抓取都要拉起一个浏览器：超并发就排队，别一次开一堆 Chrome
+  // 只有回退浏览器才需要限制并发；纯 HTTP 不占浏览器，超了也只是排队
   if (recordsProc.size >= RECORDS_MAX) {
     if (recordsQueue.indexOf(runKey) < 0) recordsQueue.push(runKey);
     send('records:state', recordsState(runKey));
@@ -1473,6 +1492,7 @@ function refreshRecords(runKey, opts = {}) {
         CDCAS_PROFILE: runKey,
         CDCAS_HIDDEN: '1',                 // 抓记录不弹窗：一律隐身
         CDCAS_BROWSER: cfg.browser || 'auto',
+        CDCAS_RUNNING: running ? '1' : '0',    // 运行中：只读会话，不自己登录（会挤掉正在跑的）
         CDCAS_SCHOOL: schoolOf(hit.platform),
       }),
       windowsHide: true,
@@ -1506,8 +1526,8 @@ function refreshRecords(runKey, opts = {}) {
     } else {
       const reason = (payload && payload.reason) || err || 'failed';
       const message = (payload && payload.message) || '';
-      // 运行中被占用：等这一轮跑完再抓
-      if (activeRun(runKey) && /busy|already in use|正在使用/i.test(String(message) + reason)) recordsPending.add(runKey);
+      // 运行中会话还没刷新好：等这一轮跑完再抓
+      if (activeRun(runKey) && /need-login|busy|already in use|正在使用/i.test(String(message) + reason)) recordsPending.add(runKey);
       if (reason !== 'busy') log('[' + runKey + '] 学习记录抓取失败：' + (message || reason));
       send('records:error', { runKey, reason, message, state: recordsState(runKey) });
     }
@@ -1515,7 +1535,7 @@ function refreshRecords(runKey, opts = {}) {
     // 队列里还有账号：让出名额后接着抓
     if (recordsQueue.length) {
       const next = recordsQueue.shift();
-      setTimeout(() => { if (!activeRun(next)) refreshRecords(next, { why: '排队补读' }); }, 200);
+      setTimeout(() => { refreshRecords(next, { why: '排队补读' }); }, 200);
     }
   };
   // 抓取最多 3 分钟：平台很慢时不至于一直占着 profile
@@ -1624,11 +1644,7 @@ function refreshExams(runKey, opts = {}) {
   const rec = loadExamsDisk(runKey);
   if (!opts.force && rec && Date.now() - rec.at < 10 * 60000) return;
   if (!accountByRunKey(runKey)) return;
-  if (activeRun(runKey)) {
-    // 浏览器正被刷课引擎占用：不抢 profile，等这轮跑完再看
-    send('exams:error', { runKey, reason: 'busy' });
-    return;
-  }
+  // 纯 HTTP 不占浏览器：账号正在刷课也照样能读，不会抢 profile
   examsQueue.push(runKey);
   send('exams:state', Object.assign({ runKey }, examsState(runKey)));
   pumpExams();
@@ -1645,7 +1661,8 @@ function pumpExams() {
   }
 }
 
-function runExams(runKey) {
+async function runExams(runKey) {
+  if (activeRun(runKey)) await dumpRunState(runKey);
   return new Promise((resolve) => {
     const hit = accountByRunKey(runKey);
     if (!hit) return resolve();
@@ -1662,6 +1679,7 @@ function runExams(runKey) {
           CDCAS_PROFILE: runKey,
           CDCAS_HIDDEN: '1',
           CDCAS_BROWSER: cfg.browser || 'auto',
+          CDCAS_RUNNING: activeRun(runKey) ? '1' : '0',
           CDCAS_SCHOOL: schoolOf(hit.platform),
         }),
         windowsHide: true,

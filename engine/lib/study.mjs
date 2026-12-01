@@ -59,13 +59,34 @@ export function normalizeItem(raw) {
   };
 }
 
-async function callApi(page, params) {
+function recordQuery(params) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
     if (v === undefined || v === null || v === '') continue;
     qs.set(k, String(v));
   }
-  const url = REC_API + '?' + qs.toString();
+  return REC_API + '?' + qs.toString();
+}
+
+// 把接口响应统一成 { list, pageInfo }；会话失效时抛出带"登录"字样的错误，方便上层判定
+function parseRecordBody(status, text) {
+  let json = null;
+  try { json = JSON.parse(text); } catch (e) { json = null; }
+  if (!json) {
+    const looksHtml = /<\s*(!doctype|html|head|body)/i.test(String(text || ''));
+    if (looksHtml) throw new Error('学习记录接口返回的不是 JSON（登录可能已失效）');
+    throw new Error('学习记录接口不可用' + (status ? '（HTTP ' + status + '）' : ''));
+  }
+  if (json.status === false) throw new Error('学习记录接口返回失败：' + (json.msg || ''));
+  return {
+    list: Array.isArray(json.list) ? json.list.map(normalizeItem).filter(Boolean) : [],
+    pageInfo: json.pageInfo || {},
+  };
+}
+
+// 浏览器内调用（登录/会话刚在浏览器里刷新过时的用）
+async function callApi(page, params) {
+  const url = recordQuery(params);
   const data = await page.evaluate(async (u) => {
     const r = await fetch(u, {
       credentials: 'include',
@@ -80,18 +101,46 @@ async function callApi(page, params) {
       return { ok: false, status: r.status, text: text.slice(0, 200) };
     }
   }, url).catch(() => null);
-  if (!data || !data.ok || !data.json) {
-    // 接口返回 HTML（登录页/错误页）而不是 JSON，多半是会话已经失效
-    const looksHtml = !!(data && typeof data.text === 'string' && /<\s*(!doctype|html|head|body)/i.test(data.text));
+  if (!data) throw new Error('学习记录接口不可用');
+  if (!data.json) {
+    const looksHtml = !!(typeof data.text === 'string' && /<\s*(!doctype|html|head|body)/i.test(data.text));
     if (looksHtml) throw new Error('学习记录接口返回的不是 JSON（登录可能已失效）');
-    throw new Error('学习记录接口不可用' + (data && data.status ? '（HTTP ' + data.status + '）' : ''));
+    throw new Error('学习记录接口不可用' + (data.status ? '（HTTP ' + data.status + '）' : ''));
   }
-  const j = data.json;
-  if (j && j.status === false) throw new Error('学习记录接口返回失败：' + (j.msg || ''));
+  if (data.json.status === false) throw new Error('学习记录接口返回失败：' + (data.json.msg || ''));
   return {
-    list: Array.isArray(j.list) ? j.list.map(normalizeItem).filter(Boolean) : [],
-    pageInfo: j.pageInfo || {},
+    list: Array.isArray(data.json.list) ? data.json.list.map(normalizeItem).filter(Boolean) : [],
+    pageInfo: data.json.pageInfo || {},
   };
+}
+
+// 纯 HTTP 调用：直接用 cookie 请求接口，不需要浏览器
+export async function fetchRecordPageHttp(client, courseId, opts = {}) {
+  const url = recordQuery({ courseId, page: opts.page, state: opts.state, name: opts.name });
+  const r = await client.get(url, {
+    xhr: true,
+    referer: client.origin + '/user/course?courseId=' + courseId,
+  });
+  if (!r.ok) {
+    if (!r.status) throw new Error('学习记录接口不可用（网络错误）');
+    throw new Error('学习记录接口不可用（HTTP ' + r.status + '）');
+  }
+  return parseRecordBody(r.status, r.text);
+}
+
+export async function fetchCourseRecordHttp(client, courseId, opts = {}) {
+  const first = await fetchRecordPageHttp(client, courseId, { page: 1 });
+  const out = new Map();
+  const add = (items) => { for (const it of items) out.set(it.nodeId, it); };
+  add(first.list);
+  const pages = Math.min(50, Math.max(1, Number(first.pageInfo && first.pageInfo.pageCount) || 1));
+  for (let p = 2; p <= pages; p++) {
+    await sleep(rand(80, 200));
+    const r = await fetchRecordPageHttp(client, courseId, { page: p });
+    add(r.list);
+  }
+  const list = Array.from(out.values());
+  return { list, total: list.length, pageInfo: first.pageInfo };
 }
 
 // 单页：默认 20 条/页，平台不认 pageSize

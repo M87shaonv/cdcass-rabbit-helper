@@ -169,7 +169,7 @@
         <div class="pop-row"><label for="style-opacity">透明</label><input id="style-opacity" type="range" min="30" max="100" step="5" value="100"><output id="style-opacity-val">100%</output></div>
       </div>
       <div class="about-card" id="about-card">
-        <div class="about-brand">小兔助手 <span id="about-version">v0.4.7</span></div>
+        <div class="about-brand">小兔助手 <span id="about-version">v0.5.1</span></div>
         <p class="about-line">如果这个项目帮到了你，欢迎请我喝一杯奶茶。打赏完全自愿，不影响任何功能。</p>
         <p class="about-line">该软件完全免费，若付费使用，立即退款投诉。</p>
         <p class="about-line">如有反馈或其他项目需求，欢迎咨询邮箱：<span class="about-mail">2703966790@qq.com</span></p>
@@ -1391,14 +1391,15 @@
   }
   function recErrText(e) {
     const r = String((e && e.reason) || '');
-    if (r === 'need-login') return '登录已失效，先运行一次这个账号';
+    const msg = String((e && e.message) || '').slice(0, 120);
+    if (r === 'need-login') return msg || '登录未通过，稍后刷新重试';
     if (r === 'credentials') return '账号或密码不正确';
     if (r === 'busy') return '账号正在运行，结束后自动刷新';
     if (r === 'timeout') return '读取超时，稍后刷新重试';
     if (r === 'no-courses') return '平台没有课程';
     if (r === 'launch-failed') return '浏览器启动失败';
     if (/^exit-/.test(r)) return '读取失败，稍后刷新重试';
-    return String((e && e.message) || '读取失败').slice(0, 120);
+    return msg || '读取失败';
   }
   function recAccByRun(runKey) { return recView.accounts.find((a) => a.runKey === runKey) || null; }
   function recDomain(key) { return recView.domains.find((d) => d.key === key) || null; }
@@ -1789,9 +1790,9 @@
     return card;
   }
 
-  function exErrText(r) {
+  function exErrText(r, msg) {
     if (r === 'busy') return '账号正在运行，结束后再读';
-    if (r === 'need-login') return '登录已失效，先运行一次这个账号';
+    if (r === 'need-login') return String(msg || '').slice(0, 120) || '登录未通过，稍后刷新重试';
     if (r === 'credentials') return '账号或密码不正确';
     if (r === 'timeout') return '读取超时，稍后刷新重试';
     if (r === 'network') return '网络不可用';
@@ -1967,7 +1968,7 @@
     if (!e || !e.runKey) return;
     exView.loading[e.runKey] = false;
     exView.queued[e.runKey] = false;
-    exView.err[e.runKey] = exErrText(e.reason);
+    exView.err[e.runKey] = exErrText(e.reason, e.message);
     if (examsOpen()) renderExams();
   });
 

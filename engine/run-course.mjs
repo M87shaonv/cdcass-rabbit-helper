@@ -264,6 +264,20 @@ async function persistSession(force) {
   } catch (e) { log('会话快照保存失败：' + (e && e.message || e)); }
 }
 
+// 桌面端要看学习记录/考试时，让它把当前浏览器里的会话立刻落盘：
+// 正在刷课的账号 cookie 一定是最新的，直接拿来用，比另开浏览器登录便宜，也不会互相挤下线。
+if (typeof process.send === 'function') {
+  process.on('message', async (m) => {
+    if (!m || m.t !== 'dump-state') return;
+    if (!ctx) {
+      try { process.send({ t: 'state-dumped', ok: false }); } catch (e) {}
+      return;
+    }
+    await persistSession(true);
+    try { process.send({ t: 'state-dumped', ok: true }); } catch (e) {}
+  });
+}
+
 // —— 凭据（桌面端通过 IPC 匿名管道下发：不写文件、不进环境变量）——
 let credUser = process.env.CDCAS_USER || '';
 let credPass = process.env.CDCAS_PASS || '';
