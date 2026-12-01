@@ -1123,16 +1123,16 @@ try {
   const rereadCourseList = async () => {
     try {
       if (stopping()) return null;
-      await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 12000 });
       await page.waitForFunction(
-        () => document.querySelector('a[href*="/user/course?courseId="]'), { timeout: 15000 },
+        () => document.querySelector('a[href*="/user/course?courseId="]'), { timeout: 6000 },
       ).catch(() => {});
       const prob = await sessionProblem(page);
       if (prob.kind) {
         if (!(await recoverSession(prob.text || '复查课程列表时登录失效', ocr))) return null;
-        await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+        await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 12000 }).catch(() => {});
         await page.waitForFunction(
-          () => document.querySelector('a[href*="/user/course?courseId="]'), { timeout: 15000 },
+          () => document.querySelector('a[href*="/user/course?courseId="]'), { timeout: 6000 },
         ).catch(() => {});
       }
       return await readCourses(page);
@@ -1316,7 +1316,9 @@ try {
     const todo0 = Array.from(recordState.values());
     const allDone0 = todo0.length > 0 && todo0.every((s) => s.total === 0 || s.done >= s.total);
     if (!allDone0 || round >= 4 || onlyCourse || fromCourse || onlyNode || limit || planOnly) break;
-    writeStatus({ state: 'course-record', message: '全部完成，正在核对课程列表' });
+    // 先把"已完成"落下去：界面立刻显示完成的小兔子，核对课程列表在后台做（几秒内结束）
+    writeStatus({ state: 'done', courses, allDone: true, records: todo0 });
+    log('全部完成，核对课程列表有没有新增');
     const latest = await rereadCourseList();
     if (!latest || !latest.length) break;
     const known = new Set(queue.map((c) => String(c.courseId)));
@@ -1326,6 +1328,8 @@ try {
       break;
     }
     log('课程列表新增 ' + added.length + ' 门：' + added.map((c) => '《' + c.title + '》').join(' ') + '，继续学习');
+    // 有新课程就不算完成：把界面从完成态切回运行态
+    writeStatus({ state: 'course-record', message: '发现 ' + added.length + ' 门新课程，继续学习' });
     queue = queue.concat(added);
   }
 

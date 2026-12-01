@@ -651,9 +651,16 @@
       const stopping = p.accounts.some((a) => phaseOf(a.runKey) === 'stopping');
       const runnable = p.accounts.filter((a) => a.hasPassword);
       const chip = card.querySelector('[data-role="platform-chip"]');
+      const allDone = p.accounts.length > 0 && p.accounts.every((a) => {
+        const st = statuses[a.runKey];
+        return !!doneAt[a.runKey] || !!(st && (st.state === 'done' || (st.state === 'idle' && st.allDone)));
+      });
       if (chip) {
-        chip.textContent = stopping ? '停止中' : active ? active + ' 运行中' : queued ? queued + ' 排队中' : '未开始';
-        chip.dataset.tone = stopping ? 'warn' : active ? 'ok' : queued ? 'warn' : 'neutral';
+        chip.textContent = stopping ? '停止中'
+          : active ? active + ' 运行中'
+            : queued ? queued + ' 排队中'
+              : allDone ? '全部完成' : '未开始';
+        chip.dataset.tone = stopping ? 'warn' : active ? 'ok' : queued ? 'warn' : allDone ? 'ok' : 'neutral';
       }
       const startAll = card.querySelector('[data-act="start-all"]');
       const stopAll = card.querySelector('[data-act="stop-all"]');
@@ -735,7 +742,10 @@
     $('preview-title').textContent = platform.label + (acc.remark || acc.username ? '  ' + accountLabel(acc) : '');
     try { $('preview-host').textContent = new URL(platform.origin).hostname; } catch (e) { $('preview-host').textContent = platform.origin; }
     const running0 = ACTIVE.includes(phaseOf(acc.runKey));
-    const doneHit = !!doneAt[acc.runKey] && !running0;
+    // 平台已经判定全部完成时立刻换成小兔子，不等引擎进程收尾（收尾还要几秒）
+    const st0 = statuses[acc.runKey] || null;
+    const finished = !!(st0 && (st0.state === 'done' || (st0.state === 'idle' && st0.allDone)));
+    const doneHit = !!doneAt[acc.runKey] && (!running0 || finished);
     const img = doneHit ? null : bestImage(acc.runKey);
     const chipInfo = doneHit ? ['全部完成', 'ok'] : previewChip(acc, !!img);
     $('preview-chip').textContent = chipInfo[0];
@@ -757,7 +767,8 @@
       if (doneHit) {
         // 不再留着定格的旧网页：换成开心的小兔子
         $('stage-empty').hidden = true;
-        $('done-sub').textContent = accountLabel(acc) + ' 全部完成';
+        const at = st0 && st0.updatedAt ? new Date(st0.updatedAt) : null;
+        $('done-sub').textContent = at && !isNaN(at) ? at.toLocaleTimeString('zh-CN', { hour12: false }) + ' 完成' : '';
         toggle.hidden = true;
         return;
       }
@@ -812,7 +823,13 @@
     for (const p of platforms) {
       for (const a of p.accounts) {
         phases[a.runKey] = a.phase || 'idle';
-        if (a.status) statuses[a.runKey] = a.status;
+        if (a.status) {
+          statuses[a.runKey] = a.status;
+          // 打开软件时就已经学完的账号，直接停在完成态
+          if (a.status.state === 'done' || (a.status.state === 'idle' && a.status.allDone)) {
+            doneAt[a.runKey] = Date.parse(a.status.updatedAt || 0) || Date.now();
+          }
+        }
       }
     }
     const all = allAccounts();
@@ -1689,13 +1706,18 @@
     const hit = accountByRun(p.key);
     if (hit) hit.acc.phase = p.phase;
     renderPlatforms();
+    renderTop();
     renderPreview();
   });
   window.cdas.onStatus((p) => {
     statuses[p.key] = p.data;
-    if (p.data && (p.data.state === 'done' || (p.data.state === 'idle' && p.data.allDone))) {
+    const st0 = p.data && p.data.state;
+    if (st0 === 'done' || (st0 === 'idle' && p.data.allDone)) {
       // 完成后不再显示最后一帧网页截图（那是停住的旧画面）
       if (!doneAt[p.key]) { doneAt[p.key] = Date.now(); delete frames[p.key]; delete files[p.key]; }
+    } else if (/^(playing|course-start|course-record|course-done|course-partial|node-done|relogin|offline)$/.test(String(st0 || ''))) {
+      // 完成后又发现新课程、或重新开跑：退出完成态，回到画面
+      if (doneAt[p.key]) delete doneAt[p.key];
     }
     // 只重绘发生变化的账号行，避免每个账号每 5 秒都全量遍历 DOM
     updateAccountDom(p.key);

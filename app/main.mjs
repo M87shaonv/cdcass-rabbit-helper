@@ -2317,6 +2317,26 @@ function runSmoke() {
       }
       console.log('[smoke] preview pushed');
 
+      // 完成态：账号学完后进程停下，预览区立刻换成小兔子，账号行变成可再次开始
+      send('app:status', { key: runB, data: { updatedAt: new Date().toISOString(), state: 'done', allDone: true, courses: [] } });
+      send('app:phase', { key: runB, phase: 'idle' });
+      await js(`document.querySelector('.account-row[data-run="${runB}"]').click()`);
+      await sleep(500);
+      console.log('[smoke] done ' + JSON.stringify(await js(`(() => {
+        const card = document.getElementById('stage-done');
+        const row = document.querySelector('.account-row[data-run="${runB}"]');
+        return {
+          rabbit: !card.hidden,
+          title: card.hidden ? '' : document.getElementById('done-title').textContent,
+          chip: document.getElementById('preview-chip').textContent,
+          rowState: row && row.querySelector('.account-state').textContent,
+          rowBtn: row && row.querySelector('.mini').textContent,
+        };
+      })()`)));
+      await shot('smoke-ui-done.png');
+      await js(`document.querySelector('.account-row[data-run="${runA}"]').click()`);
+      await sleep(200);
+
       // 输入链路：预览上的真实指针/键盘事件 → renderer → main → 引擎 stdin（用临时子进程回显验证）
       const echoPath = path.join(dataDir, 'input-echo.txt');
       try { fs.rmSync(echoPath, { force: true }); } catch (e) {}

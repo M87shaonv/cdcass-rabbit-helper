@@ -191,6 +191,7 @@ main {
 .stage-done .done-spark { animation: doneSpark 2.4s ease-in-out infinite; }
 .stage-done .done-title { margin: 4px 0 0; font-size: 17px; font-weight: 700; color: var(--plum); }
 .stage-done .done-sub { margin: 0 0 10px; font-size: 13px; color: var(--muted); text-align: center; max-width: 320px; }
+.stage-done .done-sub:empty { display: none; }
 .stage-done .btn-sm { height: 34px; padding: 0 18px; }
 @keyframes doneBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
 @keyframes doneEarL { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
