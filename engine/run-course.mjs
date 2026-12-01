@@ -25,6 +25,7 @@ import { ensureOcr, ocrImage } from './lib/ocr.mjs';
 import { startLive } from './lib/live.mjs';
 import { rand, sleep } from './lib/util.mjs';
 import { autoLogin, sessionProblem, dismissPopups } from './lib/auth-flow.mjs';
+import { readCourses, readCatalogOrder } from './lib/courses.mjs';
 import {
   fetchCourseRecord, fetchNodeRecord, summarize, orderByCatalog, resumePosition,
 } from './lib/study.mjs';
@@ -245,27 +246,6 @@ async function recoverSession(why, ocr) {
   return true;
 }
 
-async function readCourses(p) {
-  return p.evaluate(() => {
-    const out = [];
-    const seen = new Set();
-    for (const a of document.querySelectorAll('a[href*="/user/course?courseId="]')) {
-      const id = (a.getAttribute('href').match(/courseId=(\d+)/) || [])[1];
-      if (!id || seen.has(id) || !a.textContent.trim()) continue;
-      seen.add(id);
-      let box = a.closest('li') || a.parentElement;
-      for (let i = 0; i < 4 && box && !/学习进度/.test(box.innerText || ''); i++) box = box.parentElement;
-      const txt = (box && box.innerText || '').replace(/\s+/g, ' ');
-      out.push({
-        courseId: id,
-        title: a.textContent.trim().slice(0, 80),
-        progress: parseFloat((txt.match(/学习进度：\s*([\d.]+)%/) || [])[1] || '0'),
-      });
-    }
-    return out;
-  });
-}
-
 async function readNode(p) {
   return p.evaluate(() => {
     const shown = (el) => {
@@ -399,12 +379,6 @@ async function refreshVideoCaptcha(p) {
 }
 
 // 目录顺序：节点页左侧列表的 nodeId 顺序，用来决定补学先后（和学习记录接口返回顺序无关）
-async function readCatalogOrder(p) {
-  return p.evaluate(() => Array.from(document.querySelectorAll('.detmain-navlist a[href*="/user/node"]'))
-    .map((a) => ((a.getAttribute('href') || '').match(/nodeId=(\d+)/) || [])[1])
-    .filter(Boolean));
-}
-
 function fmt(s) {
   if (!isFinite(s) || s < 0) return '--:--';
   s = Math.floor(s);

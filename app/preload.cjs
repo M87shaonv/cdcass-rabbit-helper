@@ -24,6 +24,13 @@ contextBridge.exposeInMainWorld('cdas', {
   onRefresh: (fn) => ipcRenderer.on('app:refresh', () => fn()),
   ocrRestart: () => ipcRenderer.invoke('ocr:restart'),
 
+  recordsAccounts: () => ipcRenderer.invoke('records:accounts'),
+  recordsLoad: (payload) => ipcRenderer.invoke('records:load', payload),
+  recordsRefreshAll: () => ipcRenderer.invoke('records:refresh-all'),
+  onRecordsUpdate: (fn) => ipcRenderer.on('records:update', (_e, data) => fn(data)),
+  onRecordsState: (fn) => ipcRenderer.on('records:state', (_e, data) => fn(data)),
+  onRecordsError: (fn) => ipcRenderer.on('records:error', (_e, data) => fn(data)),
+
   petState: () => ipcRenderer.invoke('pet:state'),
   petToggle: () => ipcRenderer.invoke('pet:toggle'),
   onPetStatus: (fn) => ipcRenderer.on('pet:status', (_e, data) => fn(data)),

@@ -1171,6 +1171,7 @@ function finishRun(runKey, exitCode) {
   if (c) c.drop(runKey).catch(() => {});
   if (exitCode === 0) lastDone = { at: Date.now(), label: r.label || r.username || '' };
   pushPet();
+  flushPendingRecords(runKey);
   setTimeout(drainQueue, 0);
 }
 
@@ -1284,6 +1285,176 @@ function pollStatus() {
     changed = true;
   }
   if (changed) pushPet();
+}
+
+// —— 学习记录（真实抓取）——
+// 引擎跑完就关浏览器，"全部完成"只是引擎自己的判定。这里另开一个短线进程，
+// 用同一个 profile 的登录态回平台把「学习记录」原样抓回来，界面才有据可查。
+const recordsCache = new Map();      // runKey -> { at, data }
+const recordsLoading = new Map();    // runKey -> { since, stage, i, total, text }
+const recordsProc = new Map();       // runKey -> child
+const recordsWanted = new Set();     // 界面打开过的账号：跑完自动刷新
+const recordsPending = new Set();    // 运行中的账号：等引擎退了再抓（profile 被占用）
+const recordsQueue = [];             // 并发上限外的排队（每个抓取都要开一个浏览器）
+const RECORDS_MAX = 2;               // 同时最多开两个：再多就是几个 Chrome 一起抢内存
+
+const recordsFile = (runKey) => logsPath('records-' + previewKey(runKey) + '.json');
+
+function accountByRunKey(runKey) {
+  const cfg = loadConfig();
+  for (const platform of platformKeys(cfg)) {
+    for (const acc of accountsOf(cfg, platform)) {
+      if (runKeyOf(platform, acc) === runKey) return { platform, acc };
+    }
+  }
+  return null;
+}
+
+function loadRecordsDisk(runKey) {
+  if (recordsCache.has(runKey)) return recordsCache.get(runKey);
+  try {
+    const data = JSON.parse(fs.readFileSync(recordsFile(runKey), 'utf8'));
+    const rec = { at: Date.parse(data.fetchedAt || 0) || fs.statSync(recordsFile(runKey)).mtimeMs, data };
+    recordsCache.set(runKey, rec);
+    return rec;
+  } catch (e) { return null; }
+}
+
+function recordsState(runKey) {
+  const loading = recordsLoading.get(runKey);
+  return {
+    runKey,
+    loading: !!loading,
+    progress: loading ? { stage: loading.stage, i: loading.i, total: loading.total, text: loading.text } : null,
+    queued: recordsPending.has(runKey) || recordsQueue.indexOf(runKey) >= 0,
+    at: (loadRecordsDisk(runKey) || {}).at || 0,
+  };
+}
+
+// 抓取一个账号：运行中不抢 profile，先挂起等引擎退出
+function refreshRecords(runKey, opts = {}) {
+  if (!runKey) return;
+  if (recordsProc.has(runKey)) return;                 // 已经在抓了
+  const hit = accountByRunKey(runKey);
+  if (!hit) return;
+  if (activeRun(runKey)) {
+    recordsPending.add(runKey);
+    send('records:state', recordsState(runKey));
+    return;
+  }
+  recordsPending.delete(runKey);
+  // 每个抓取都要拉起一个浏览器：超并发就排队，别一次开一堆 Chrome
+  if (recordsProc.size >= RECORDS_MAX) {
+    if (recordsQueue.indexOf(runKey) < 0) recordsQueue.push(runKey);
+    send('records:state', recordsState(runKey));
+    return;
+  }
+  const qi = recordsQueue.indexOf(runKey);
+  if (qi >= 0) recordsQueue.splice(qi, 1);
+  const cfg = loadConfig();
+  const acc = hit.acc;
+  const pass = lockedKeys.has(runKey) ? '' : decryptAccount(acc);
+  recordsLoading.set(runKey, { since: Date.now(), stage: 'start', i: 0, total: 0, text: '准备抓取' });
+  send('records:state', recordsState(runKey));
+
+  let child = null;
+  try {
+    child = spawn(process.execPath, [path.join(engineDir, 'records.mjs'), hit.platform, '--account=' + (acc.username || '')], {
+      cwd: root,
+      env: childEnv({
+        CDCAS_PROFILE: runKey,
+        CDCAS_HIDDEN: '1',                 // 抓记录不弹窗：一律隐身
+        CDCAS_BROWSER: cfg.browser || 'auto',
+        CDCAS_SCHOOL: schoolOf(hit.platform),
+      }),
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    });
+  } catch (e) {
+    recordsLoading.delete(runKey);
+    send('records:error', { runKey, reason: 'spawn-failed', message: String(e && e.message || e) });
+    return;
+  }
+  recordsProc.set(runKey, child);
+  let done = false;
+  let payload = null;
+  const finish = (err) => {
+    if (done) return;
+    done = true;
+    clearTimeout(tm);
+    recordsProc.delete(runKey);
+    recordsLoading.delete(runKey);
+    try { child.kill(); } catch (e) {}
+    if (payload && payload.ok) {
+      const rec = { at: Date.parse(payload.fetchedAt || 0) || Date.now(), data: payload };
+      recordsCache.set(runKey, rec);
+      try { fs.writeFileSync(recordsFile(runKey), JSON.stringify(payload)); } catch (e) {}
+      log('[' + runKey + '] 学习记录已更新：' + payload.summary.doneNodes + '/' + payload.summary.nodes + ' 节点');
+      send('records:update', { runKey, at: rec.at, data: payload });
+    } else {
+      const reason = (payload && payload.reason) || err || 'failed';
+      const message = (payload && payload.message) || '';
+      // 运行中被占用：等这一轮跑完再抓
+      if (activeRun(runKey) && /busy|already in use|正在使用/i.test(String(message) + reason)) recordsPending.add(runKey);
+      if (reason !== 'busy') log('[' + runKey + '] 学习记录抓取失败：' + (message || reason));
+      send('records:error', { runKey, reason, message, state: recordsState(runKey) });
+    }
+    send('records:state', recordsState(runKey));
+    // 队列里还有账号：让出名额后接着抓
+    if (recordsQueue.length) {
+      const next = recordsQueue.shift();
+      setTimeout(() => { if (!activeRun(next)) refreshRecords(next); }, 200);
+    }
+  };
+  // 抓取最多 3 分钟：平台很慢时不至于一直占着 profile
+  const tm = setTimeout(() => finish('timeout'), 180000);
+
+  child.on('message', (m) => {
+    if (!m) return;
+    if (m.t === 'school') { saveSchool(hit.platform, m.id, m.name); return; }
+    if (m.t !== 'auth-ready') return;
+    try { child.send({ t: 'auth', user: acc.username || '', pass, school: schoolOf(hit.platform) }); } catch (e) {}
+  });
+
+  const onLine = (line) => {
+    if (line.startsWith('@@prog ')) {
+      try {
+        const p = JSON.parse(line.slice(7));
+        const cur = recordsLoading.get(runKey);
+        if (cur) Object.assign(cur, { stage: p.stage, i: p.i, total: p.total, text: p.text });
+        send('records:state', recordsState(runKey));
+      } catch (e) {}
+    } else if (line.startsWith('@@records ')) {
+      try { payload = JSON.parse(line.slice(10)); } catch (e) { payload = null; }
+      finish(null);
+    } else if (line.trim()) {
+      log('[' + runKey + '/记录] ' + line.trim());
+    }
+  };
+  let buf = '';
+  const pump = (chunk) => {
+    buf += chunk;
+    for (;;) {
+      const i = buf.indexOf('\n');
+      if (i < 0) break;
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      onLine(line);
+    }
+    if (buf.length > 1024 * 1024) buf = '';
+  };
+  if (child.stdout) { child.stdout.setEncoding('utf8'); child.stdout.on('data', pump); }
+  if (child.stderr) { child.stderr.setEncoding('utf8'); child.stderr.on('data', pump); }
+  child.on('error', (e) => finish(String(e && e.message || e)));
+  child.on('exit', (code) => setTimeout(() => finish(code === 0 ? null : 'exit-' + code), 50));
+}
+
+// 跑完之后：把挂起的账号补抓一遍（"同步更新"就靠这里）
+function flushPendingRecords(runKey) {
+  if (!runKey) return;
+  if (!recordsPending.has(runKey) && !recordsWanted.has(runKey)) return;
+  if (activeRun(runKey)) return;
+  setTimeout(() => { if (!activeRun(runKey)) refreshRecords(runKey); }, 1500);
 }
 
 // screencast 是主通道；文件预览只在 screencast 不可用/超时时兜底
@@ -1523,6 +1694,77 @@ function registerIpc() {
   ipcHandle('ocr:restart', async () => {
     const r = await startOcr(true);
     return Object.assign({ ok: !!r.ok }, ocrForRenderer());
+  });
+
+  // —— 学习记录：账号清单 + 抓取 ——
+  // 数据全部来自平台 /user/study_record.json，不是本地估算，也不是状态文件里的旧值
+  ipcHandle('records:accounts', () => {
+    const cfg = loadConfig();
+    const accounts = [];
+    for (const platform of platformKeys(cfg)) {
+      for (const acc of accountsOf(cfg, platform)) {
+        const runKey = runKeyOf(platform, acc);
+        const rec = loadRecordsDisk(runKey);
+        accounts.push({
+          runKey,
+          platform,
+          platformLabel: siteLabel(platform),
+          accountId: acc.id,
+          username: acc.username || '',
+          remark: acc.remark || '',
+          phase: (runs.get(runKey) || {}).phase || 'idle',
+          active: activeRun(runKey),
+          hasPassword: hasAccountPassword(acc),
+          at: rec ? rec.at : 0,
+          summary: rec && rec.data ? rec.data.summary : null,
+          state: recordsState(runKey),
+        });
+      }
+    }
+    return { ok: true, accounts };
+  });
+
+  ipcHandle('records:load', (e, p) => {
+    const runKey = String((p && p.runKey) || '');
+    const force = !!(p && p.force);
+    if (!runKey) return { ok: false, error: '缺少账号' };
+    recordsWanted.add(runKey);
+    const cached = loadRecordsDisk(runKey);
+    const fresh = cached && Date.now() - cached.at < 60000;
+    if (!force && fresh) {
+      return { ok: true, cached: true, at: cached.at, data: cached.data, state: recordsState(runKey) };
+    }
+    if (activeRun(runKey)) {
+      // 引擎正占着这个 profile：先显示旧的，等它退了自动重抓
+      recordsPending.add(runKey);
+      return { ok: true, queued: true, reason: 'running', at: cached ? cached.at : 0, data: cached ? cached.data : null, state: recordsState(runKey) };
+    }
+    refreshRecords(runKey);
+    const st = recordsState(runKey);
+    return {
+      ok: true,
+      loading: st.loading,
+      queued: st.queued,
+      reason: st.queued ? 'busy' : '',
+      at: cached ? cached.at : 0,
+      data: cached ? cached.data : null,
+      state: st,
+    };
+  });
+
+  // 一键刷新所有空闲账号（运行中的会排队）
+  ipcHandle('records:refresh-all', () => {
+    const cfg = loadConfig();
+    let n = 0;
+    for (const platform of platformKeys(cfg)) {
+      for (const acc of accountsOf(cfg, platform)) {
+        const runKey = runKeyOf(platform, acc);
+        recordsWanted.add(runKey);
+        refreshRecords(runKey);
+        n += 1;
+      }
+    }
+    return { ok: true, count: n };
   });
 
   // 自定义域名：只要登录/课程页结构和读行同一套，就能加进来用同一套逻辑
@@ -1999,6 +2241,24 @@ function runSmoke() {
       await js(`document.getElementById('style-close').click()`);
       await sleep(200);
 
+      // 学习记录面板：能打开、能列出账号（真实抓取要真账号，冒烟里不等结果）
+      await js(`document.getElementById('records-open').click()`);
+      await sleep(600);
+      console.log('[smoke] records ' + JSON.stringify(await js(`(() => {
+        const box = document.getElementById('records-pop');
+        const b = box.getBoundingClientRect();
+        return {
+          open: !document.getElementById('records-layer').hidden,
+          box: { w: Math.round(b.width), h: Math.round(b.height) },
+          accounts: document.querySelectorAll('.records-account').length,
+          refresh: !!document.getElementById('records-refresh'),
+          overflowX: document.documentElement.scrollWidth - innerWidth,
+        };
+      })()`)));
+      await shot('smoke-ui-records.png');
+      await js(`document.getElementById('records-close').click()`);
+      await sleep(200);
+
       // 放大
       await js(`document.getElementById('expand').click()`);
       await sleep(400);
@@ -2112,6 +2372,7 @@ if (PROBE) {
       if (r.engine) { try { killTree(r.engine.pid); } catch (e) {} }
       if (r.loginProc) { try { killTree(r.loginProc.pid); } catch (e) {} }
     }
+    for (const child of recordsProc.values()) { try { killTree(child.pid); } catch (e) {} }
     if (ocrState.owned && ocrState.pid) killPid(ocrState.pid);
     if (cloak) cloak.stop();
   });
