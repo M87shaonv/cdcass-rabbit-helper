@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'">
 <title>小兔助手</title>
 <link rel="stylesheet" href="index.css">
@@ -79,14 +80,13 @@
               </g>
             </svg>
             <p class="done-title" id="done-title">全部完成</p>
-            <p class="done-sub" id="done-sub">这门账号的课程都学完了，去看看平台记录</p>
+            <p class="done-sub" id="done-sub"></p>
             <button class="btn-sm primary" id="done-action" type="button">查看学习记录</button>
           </div>
         </div>
       </div>
       <div class="preview-foot">
         <span id="preview-host"></span>
-        <span id="preview-hint" hidden>可直接点击 · 滚动 · 输入</span>
         <span class="spacer"></span>
         <button class="window-link" id="window-toggle" type="button" hidden>显示窗口</button>
         <span id="preview-time"></span>
@@ -166,7 +166,7 @@
         <div class="pop-row"><label for="style-opacity">透明</label><input id="style-opacity" type="range" min="30" max="100" step="5" value="100"><output id="style-opacity-val">100%</output></div>
       </div>
       <div class="about-card" id="about-card">
-        <div class="about-brand">小兔助手 <span id="about-version">v0.4.6</span></div>
+        <div class="about-brand">小兔助手 <span id="about-version">v0.4.7</span></div>
         <p class="about-line">如果这个项目帮到了你，欢迎请我喝一杯奶茶。打赏完全自愿，不影响任何功能。</p>
         <p class="about-line">该软件完全免费，若付费使用，立即退款投诉。</p>
         <p class="about-line">如有反馈或其他项目需求，欢迎咨询邮箱：<span class="about-mail">2703966790@qq.com</span></p>
@@ -203,11 +203,11 @@
     <div class="dialog-body">
       <div class="field">
         <label for="site-host">域名</label>
-        <input id="site-host" type="text" spellcheck="false" autocomplete="off" placeholder="cdcas.example.edu.cn">
+        <input id="site-host" type="text" spellcheck="false" autocomplete="off" placeholder="cdcas.edu.cn">
       </div>
       <div class="field">
         <label for="site-name">名称</label>
-        <input id="site-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" placeholder="选填，例如 成都文理">
+        <input id="site-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" placeholder="选填">
       </div>
       <p class="err" id="site-err" hidden></p>
     </div>
@@ -249,7 +249,7 @@
         </button>
       </div>
       <p class="err" id="d-err-pass" hidden>请填写密码</p>
-      <p class="hint" id="d-lock-hint" hidden>数据目录变更后旧密码无法解开，账号和登录记录都保留，只需重新输入一次密码。</p>
+      <p class="hint" id="d-lock-hint" hidden>请重新输入密码</p>
     </div>
     <div class="field">
       <span class="field-label">验证码识别</span>
@@ -274,7 +274,6 @@
     <div class="settings-head">
       <div class="records-heading">
         <h3 id="records-title">学习记录</h3>
-        <div class="drawer-sub">以平台「学习记录」为准，运行中随引擎实时更新</div>
       </div>
       <div class="records-head-actions">
         <span class="records-stamp" id="records-stamp"></span>
@@ -292,7 +291,7 @@
       <section class="records-main">
         <div class="records-toolbar">
           <div class="records-who">
-            <div class="records-who-name" id="records-domain">—</div>
+            <div class="records-who-name" id="records-domain"></div>
             <div class="records-who-sub" id="records-domain-sub"></div>
           </div>
         </div>
@@ -440,7 +439,7 @@
       if (st.state === 'captcha') return ['验证码', 'warn'];
       if (st.state === 'playing') return ['播放中', 'ok'];
       if (st.state === 'course-start') return ['进入课程', 'ok'];
-      if (st.state === 'course-record') return ['核对学习记录', 'ok'];
+      if (st.state === 'course-record') return ['核对课程列表', 'ok'];
       if (st.state === 'node-done') return ['本节已达标', 'ok'];
       if (st.state === 'course-done') return ['课程 100%', 'ok'];
       if (st.state === 'course-partial') return ['仍有未达标', 'warn'];
@@ -474,13 +473,14 @@
     if (st) {
       if (st.state === 'captcha') return '等待验证码';
       if (st.state === 'skip-done') return '跳过已完成';
+      if (st.state === 'course-record') return st.message || '核对课程列表';
       if (st.state === 'course-done') return '课程 100%';
       if (st.state === 'course-partial') return '仍有未达标，下轮继续';
       if (st.state === 'done') return '全部完成';
       if (st.state === 'offline') return '等待网络中，恢复网络自动继续';
       if (st.state === 'relogin') return st.message || '登录已失效，正在自动重新登录';
       if (st.state === 'reload') return '画面卡住，正在重新加载';
-      if (st.plan) return '补学 ' + st.plan.index + '/' + st.plan.total + (st.node ? ' · 第 ' + st.node.index + '/' + (st.node.total || '?') + ' 节' : '');
+      if (st.plan) return '补学 ' + st.plan.index + '/' + st.plan.total + (st.node ? '，本节 ' + st.node.index + '/' + (st.node.total || '?') : '');
       if (st.node) return '第 ' + st.node.index + '/' + (st.node.total || '?') + ' 节';
       if (st.state === 'course-start' && st.course) return st.course.title;
       if (st.state === 'idle') return st.stopped ? '已停止' : '本轮结束';
@@ -555,7 +555,7 @@
       for (const a of p.accounts) list.appendChild(accountRow(p, a));
       card.appendChild(list);
     }
-    const add = el('button', 'add-account', '+ 添加账号');
+    const add = el('button', 'add-account', '添加账号');
     add.type = 'button';
     add.dataset.act = 'add';
     add.dataset.platform = p.key;
@@ -732,7 +732,7 @@
       return;
     }
     const { platform, acc } = hit;
-    $('preview-title').textContent = platform.label + (acc.remark || acc.username ? ' · ' + accountLabel(acc) : '');
+    $('preview-title').textContent = platform.label + (acc.remark || acc.username ? '  ' + accountLabel(acc) : '');
     try { $('preview-host').textContent = new URL(platform.origin).hostname; } catch (e) { $('preview-host').textContent = platform.origin; }
     const running0 = ACTIVE.includes(phaseOf(acc.runKey));
     const doneHit = !!doneAt[acc.runKey] && !running0;
@@ -757,8 +757,7 @@
       if (doneHit) {
         // 不再留着定格的旧网页：换成开心的小兔子
         $('stage-empty').hidden = true;
-        $('done-sub').textContent = accountLabel(acc) + ' 的课程都学完了，可以点开记录核对一下';
-        $('preview-hint').hidden = true;
+        $('done-sub').textContent = accountLabel(acc) + ' 全部完成';
         toggle.hidden = true;
         return;
       }
@@ -777,7 +776,6 @@
       $('empty-action').dataset.mode = mode;
     }
     const active = ACTIVE.includes(phaseOf(acc.runKey));
-    $('preview-hint').hidden = !(img && active);
     toggle.hidden = !active;
     if (Date.now() >= toggleHintUntil) toggle.textContent = windowsVisible[acc.runKey] ? '隐藏窗口' : '显示窗口';
   }
@@ -792,7 +790,6 @@
       $('preview-chip').textContent = c[0];
       $('preview-chip').dataset.tone = c[1];
       const active = ACTIVE.includes(phaseOf(hit.acc.runKey));
-      $('preview-hint').hidden = !(active && !!bestImage(hit.acc.runKey));
       $('window-toggle').hidden = !active;
       if (Date.now() >= toggleHintUntil) $('window-toggle').textContent = windowsVisible[hit.acc.runKey] ? '隐藏窗口' : '显示窗口';
     }
@@ -1000,7 +997,7 @@
     editing = { mode, platform: platformKey, id: accountId || '' };
     hasSavedPass = !!(acc && acc.hasPassword);
     $('drawer-title').textContent = mode === 'new' ? '添加账号' : '账号设置';
-    $('drawer-sub').textContent = platform.label + (platform.host ? ' · ' + platform.host : '');
+    $('drawer-sub').textContent = platform.label + (platform.host ? '  ' + platform.host : '');
     $('d-user').value = acc ? acc.username : '';
     $('d-remark').value = acc ? acc.remark : '';
     $('d-pass').value = '';
@@ -1341,14 +1338,14 @@
   }
   function recErrText(e) {
     const r = String((e && e.reason) || '');
-    if (r === 'need-login') return '登录已失效：把该账号运行一次完成自动登录，再回来看记录';
-    if (r === 'credentials') return '账号或密码不正确，无法读取学习记录';
-    if (r === 'busy') return '账号正在运行（浏览器被占用），结束后会自动刷新';
-    if (r === 'timeout') return '读取超时（平台响应太慢），稍后点「刷新」再试';
-    if (r === 'no-courses') return '平台上没有读到课程';
-    if (r === 'launch-failed') return '浏览器启动失败，稍后再试';
-    if (/^exit-/.test(r)) return '读取进程异常退出（多半是登录态刚失效），点「刷新」再试一次';
-    return String((e && e.message) || '读取失败，稍后再试').slice(0, 120);
+    if (r === 'need-login') return '登录已失效，先运行一次这个账号';
+    if (r === 'credentials') return '账号或密码不正确';
+    if (r === 'busy') return '账号正在运行，结束后自动刷新';
+    if (r === 'timeout') return '读取超时，稍后刷新重试';
+    if (r === 'no-courses') return '平台没有课程';
+    if (r === 'launch-failed') return '浏览器启动失败';
+    if (/^exit-/.test(r)) return '读取失败，稍后刷新重试';
+    return String((e && e.message) || '读取失败').slice(0, 120);
   }
   function recAccByRun(runKey) { return recView.accounts.find((a) => a.runKey === runKey) || null; }
   function recDomain(key) { return recView.domains.find((d) => d.key === key) || null; }
@@ -1388,9 +1385,7 @@
     if (r.data) { recView.data[runKey] = r.data; recView.at[runKey] = r.at || Date.now(); }
     recView.loading[runKey] = !!r.loading;
     if (r.queued) {
-      recView.err[runKey] = r.reason === 'running'
-        ? '账号正在运行，引擎会实时推送进度'
-        : '已排队：同时最多读 2 个账号，轮到会自动开始';
+      recView.err[runKey] = r.reason === 'running' ? '正在运行，进度实时更新' : '已排队';
     }
     if (recordsOpen()) renderRecords();
   }
@@ -1446,7 +1441,7 @@
     top.appendChild(el('span', 'records-domain-name', d.label));
     if (known && total) {
       const all = full >= total;
-      const p = el('span', 'records-domain-pct', all ? '全部已满' : full + '/' + total + ' 门已满');
+      const p = el('span', 'records-domain-pct', all ? '全部完成' : full + '/' + total + ' 已满');
       if (all) p.style.color = 'var(--sky-ink)';
       top.appendChild(p);
     }
@@ -1458,7 +1453,7 @@
     const meta = el('div', 'records-domain-meta');
     meta.appendChild(el('span', null, accs.length + ' 个账号'));
     if (running) {
-      const t = el('span', null, ' · ' + running + ' 运行中');
+      const t = el('span', null, running + ' 个运行中');
       t.style.color = 'var(--sky-ink)';
       meta.appendChild(t);
     }
@@ -1508,7 +1503,7 @@
 
     if (bad) {
       const meta = el('div', 'rec-course-meta');
-      meta.appendChild(el('span', null, c.error || '这门课没读到进度，稍后点「刷新」'));
+      meta.appendChild(el('span', null, '读取失败'));
       card.appendChild(meta);
     }
     return card;
@@ -1535,7 +1530,7 @@
     }
     head.appendChild(el('span', 'spacer'));
     const at = recView.at[a.runKey] || 0;
-    if (at) head.appendChild(el('span', 'rec-acc-time', (data && data.live ? '实时 · ' : '') + fmtClock(at)));
+    if (at) head.appendChild(el('span', 'rec-acc-time', fmtClock(at)));
     const btn = el('button', 'btn-sm', '刷新');
     btn.type = 'button';
     btn.disabled = !!recView.loading[a.runKey];
@@ -1546,16 +1541,11 @@
     const meta = el('div', 'rec-acc-meta');
     if (sum) {
       meta.appendChild(el('span', null, '共 ' + sum.courses + ' 门课程'));
-      meta.appendChild(el('span', 'dot'));
-      meta.appendChild(el('span', null, sum.complete ? '全部 100%' : (sum.fullCourses || 0) + ' 门已满'));
-      if (sum.complete) {
-        meta.appendChild(el('span', 'dot'));
-        meta.appendChild(el('span', null, '已学完，不用再读取'));
-      }
+      if (sum.complete) meta.appendChild(el('span', null, '全部 100%'));
     } else if (a.active) {
-      meta.appendChild(el('span', null, '正在运行，引擎读出进度后会自动显示'));
+      meta.appendChild(el('span', null, '正在运行'));
     } else {
-      meta.appendChild(el('span', null, '还没有数据，点「刷新」读一次'));
+      meta.appendChild(el('span', null, '没有数据'));
     }
     box.appendChild(meta);
 
@@ -1570,7 +1560,7 @@
     if (loading) {
       const hint = el('div', 'records-hint');
       hint.innerHTML = '<span class="records-spin"></span>' +
-        (prog && prog.total ? '正在读取 ' + (prog.i || 1) + '/' + prog.total + ' · ' + (prog.text || '') : '正在连接平台读取学习记录…');
+        (prog && prog.total ? '读取 ' + (prog.i || 1) + '/' + prog.total + '  ' + (prog.text || '') : '正在读取学习记录');
       box.appendChild(hint);
     }
     if (data && data.courses && data.courses.length) {
@@ -1595,22 +1585,22 @@
     const accs = d ? recAccountsOf(d.key) : [];
     if (!d) {
       $('records-domain').textContent = '学习记录';
-      $('records-domain-sub').textContent = '先在左侧选择域名';
+      $('records-domain-sub').textContent = '选择域名';
       $('records-stamp').textContent = '';
-      listBox.appendChild(el('div', 'records-empty', '添加账号并运行一次后，这里会显示平台上的真实进度'));
+      listBox.appendChild(el('div', 'records-empty', '还没有数据'));
       return;
     }
 
     $('records-domain').textContent = d.label;
     const running = accs.filter((a) => a.active).length;
     const doneCount = accs.filter((a) => { const s = recSummaryOf(a); return s && s.complete; }).length;
-    $('records-domain-sub').textContent = (d.host || '') + ' · ' + accs.length + ' 个账号' +
-      (doneCount ? ' · ' + doneCount + ' 个已学完' : '') + (running ? ' · ' + running + ' 个运行中' : '');
+    $('records-domain-sub').textContent = (d.host ? d.host + '，' : '') + accs.length + ' 个账号' +
+      (doneCount ? '，' + doneCount + ' 个已学完' : '') + (running ? '，' + running + ' 个运行中' : '');
     const stamps = accs.map((a) => recView.at[a.runKey] || 0).filter(Boolean);
     $('records-stamp').textContent = stamps.length ? '更新于 ' + fmtClock(Math.max.apply(null, stamps)) : '';
 
     if (!accs.length) {
-      listBox.appendChild(el('div', 'records-empty', '这个域名下还没有账号'));
+      listBox.appendChild(el('div', 'records-empty', '没有账号'));
       return;
     }
     for (const a of accs) listBox.appendChild(recAccountBlock(a));

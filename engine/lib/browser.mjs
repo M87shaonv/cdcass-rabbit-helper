@@ -92,10 +92,35 @@ function pinWindowPlacement(userDataDir, hidden) {
   }
 }
 
+// 上次是被强杀/断电/程序崩溃时，Chrome 会在 Preferences 里留下 exit_type=Crashed，
+// 下次启动就会弹「恢复页面」气泡，甚至把上次的旧标签页拉回来（脚本会认错页面）。
+// 启动前把它改成正常退出：这条是抑制恢复气泡最直接的办法，比命令行开关可靠。
+function markCleanExit(userDataDir) {
+  try {
+    const file = path.join(userDataDir, 'Default', 'Preferences');
+    if (!fs.existsSync(file)) return false;
+    const raw = fs.readFileSync(file, 'utf8');
+    if (!raw.trim()) return false;
+    const json = JSON.parse(raw);
+    if (!json || typeof json !== 'object') return false;
+    const prof = json.profile && typeof json.profile === 'object' ? json.profile : (json.profile = {});
+    if (prof.exit_type === 'Normal' && prof.exited_cleanly === true) return false;
+    prof.exit_type = 'Normal';
+    prof.exited_cleanly = true;
+    const tmp = file + '.xt-tmp';
+    fs.writeFileSync(tmp, JSON.stringify(json));
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 // 返回 Playwright 的 persistent context；调用方负责 close。
 export async function launchHeaded(userDataDir, opts = {}) {
   const pref = opts.browser || process.env.CDCAS_BROWSER || 'auto';
   const hidden = opts.hidden != null ? !!opts.hidden : process.env.CDCAS_HIDDEN === '1';
+  markCleanExit(userDataDir);
   pinWindowPlacement(userDataDir, hidden);
   const order = browserOrder(pref);
   let lastErr = null;

@@ -1075,168 +1075,215 @@ try {
   const netFails = new Map();      // courseId -> 记录接口连续网络失败次数（兜底用，别无限重来）
   let reloginRetries = 0;
 
-  for (let qi = 0; qi < queue.length; qi++) {
-    const course = queue[qi];
-    if (stopping()) { stopped = true; log('收到停止请求，结束运行'); break; }
-    // 每门课开始前先确认会话还在：被挤下线时不要带着失效 cookie 去查记录/翻页
-    const probC = await sessionProblem(page);
-    if (probC.kind) {
-      if (!(await recoverSession(probC.text || '进入课程前登录失效', ocr))) { needLogin = true; break; }
+  // 回首页重读课程列表：课程可能在本次运行期间被老师追加（新章节、新课程）。
+  // 列表页是唯一来源，读不到就按"没有新增"处理，不打断已完成的状态。
+  const rereadCourseList = async () => {
+    try {
+      if (stopping()) return null;
+      await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await page.waitForFunction(
+        () => document.querySelector('a[href*="/user/course?courseId="]'), { timeout: 15000 },
+      ).catch(() => {});
+      const prob = await sessionProblem(page);
+      if (prob.kind) {
+        if (!(await recoverSession(prob.text || '复查课程列表时登录失效', ocr))) return null;
+        await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+        await page.waitForFunction(
+          () => document.querySelector('a[href*="/user/course?courseId="]'), { timeout: 15000 },
+        ).catch(() => {});
+      }
+      return await readCourses(page);
+    } catch (e) {
+      log('复查课程列表失败：' + netErrorText(e).split('\n')[0].slice(0, 100));
+      return null;
     }
-    if (course.progress >= 100 && !onlyCourse) {
-      // 卡片显示 100% 也查一次记录：记录里只要还有没学完的，就继续补
-      log('《' + course.title + '》卡片显示 100%，仍以学习记录复核一次');
-    }
-    log('进入课程：《' + course.title + '》（卡片 ' + course.progress + '%）');
+  };
 
-    let rec = null;
-    let recErr = null;
-    let netRetries = 0;
-    let sessRetries = 0;
-    // 记录接口也会被网络抖动打断：网络类失败不算重试次数，一直等网络；
-    // 接口本身不可用（平台改版之类）才退回页面连播
-    for (let i = 0; i < 3 && !rec; i++) {
-      if (stopping()) { stopped = true; break; }
-      if (!(await waitOnline())) break;
-      try { rec = await fetchCourseRecord(page, course.courseId); }
-      catch (e) {
-        recErr = e;
-        const msg = netErrorText(e).split('\n')[0].slice(0, 100);
-        // 接口返回 HTML：会话被踢了，重登后重来（不消耗普通重试次数）
-        if (/不是 JSON|登录可能已失效/.test(msg) && sessRetries < 2) {
-          sessRetries += 1;
-          log('学习记录接口返回登录页，判定登录已失效，自动重登后重试');
-          if (!(await recoverSession('记录接口被重定向到登录页', ocr))) { needLogin = true; break; }
-          i -= 1;
+  // 外层按轮次跑：一轮把所有课程过一遍，全部达标后回首页看有没有新增课程。
+  // 有就补进队列再跑一轮（最多 4 轮），没有就结束——已完成的状态不变。
+  let round = 0;
+  for (;;) {
+    round += 1;
+    for (let qi = 0; qi < queue.length; qi++) {
+      const course = queue[qi];
+      if (stopping()) { stopped = true; log('收到停止请求，结束运行'); break; }
+      // 每门课开始前先确认会话还在：被挤下线时不要带着失效 cookie 去查记录/翻页
+      const probC = await sessionProblem(page);
+      if (probC.kind) {
+        if (!(await recoverSession(probC.text || '进入课程前登录失效', ocr))) { needLogin = true; break; }
+      }
+      if (course.progress >= 100 && !onlyCourse) {
+        // 卡片显示 100% 也查一次记录：记录里只要还有没学完的，就继续补
+        log('《' + course.title + '》卡片显示 100%，仍以学习记录复核一次');
+      }
+      log('进入课程：《' + course.title + '》（卡片 ' + course.progress + '%）');
+
+      let rec = null;
+      let recErr = null;
+      let netRetries = 0;
+      let sessRetries = 0;
+      // 记录接口也会被网络抖动打断：网络类失败不算重试次数，一直等网络；
+      // 接口本身不可用（平台改版之类）才退回页面连播
+      for (let i = 0; i < 3 && !rec; i++) {
+        if (stopping()) { stopped = true; break; }
+        if (!(await waitOnline())) break;
+        try { rec = await fetchCourseRecord(page, course.courseId); }
+        catch (e) {
+          recErr = e;
+          const msg = netErrorText(e).split('\n')[0].slice(0, 100);
+          // 接口返回 HTML：会话被踢了，重登后重来（不消耗普通重试次数）
+          if (/不是 JSON|登录可能已失效/.test(msg) && sessRetries < 2) {
+            sessRetries += 1;
+            log('学习记录接口返回登录页，判定登录已失效，自动重登后重试');
+            if (!(await recoverSession('记录接口被重定向到登录页', ocr))) { needLogin = true; break; }
+            i -= 1;
+            continue;
+          }
+          if (isNetError(e) && netRetries < 20) {
+            netRetries += 1;
+            log('读取学习记录失败（' + msg + '），等网络恢复后重试');
+            i -= 1;                    // 网络问题不消耗重试次数
+            if (!(await waitOnline())) break;
+            await sleep(1000);
+          } else {
+            log('读取学习记录失败（' + msg + '）' + (i < 2 ? '，稍后重试' : ''));
+            if (i < 2) await sleep(3000 * (i + 1));
+          }
+        }
+      }
+      if (stopped) break;
+      if (!rec) {
+        const raw = netErrorText(recErr);
+        const nf = (netFails.get(course.courseId) || 0) + 1;
+        netFails.set(course.courseId, nf);
+        // 网络类而且还没超过上限：等网络恢复后重来；超过上限说明平台本身有问题，退回连播
+        const looksNetwork = isNetError(recErr) && nf <= 5;
+        writeStatus({ state: looksNetwork ? 'offline' : 'error', message: looksNetwork ? NET_WAIT_TEXT : raw.slice(0, 160) });
+        if (looksNetwork) {
+          log('学习记录读取受网络影响（第 ' + nf + ' 次），等网络恢复后重试本课程');
+          if (!(await waitOnline())) { stopped = true; break; }
           continue;
         }
-        if (isNetError(e) && netRetries < 20) {
-          netRetries += 1;
-          log('读取学习记录失败（' + msg + '），等网络恢复后重试');
-          i -= 1;                    // 网络问题不消耗重试次数
-          if (!(await waitOnline())) break;
-          await sleep(1000);
-        } else {
-          log('读取学习记录失败（' + msg + '）' + (i < 2 ? '，稍后重试' : ''));
-          if (i < 2) await sleep(3000 * (i + 1));
-        }
-      }
-    }
-    if (stopped) break;
-    if (!rec) {
-      const raw = netErrorText(recErr);
-      const nf = (netFails.get(course.courseId) || 0) + 1;
-      netFails.set(course.courseId, nf);
-      // 网络类而且还没超过上限：等网络恢复后重来；超过上限说明平台本身有问题，退回连播
-      const looksNetwork = isNetError(recErr) && nf <= 5;
-      writeStatus({ state: looksNetwork ? 'offline' : 'error', message: looksNetwork ? NET_WAIT_TEXT : raw.slice(0, 160) });
-      if (looksNetwork) {
-        log('学习记录读取受网络影响（第 ' + nf + ' 次），等网络恢复后重试本课程');
-        if (!(await waitOnline())) { stopped = true; break; }
+        const fb = await legacyCourse(course, ocr);
+        if (fb === 'needLogin') { needLogin = true; break; }
+        if (fb === 'stopped') { stopped = true; break; }
+        if (fb === 'relogin') { qi -= 1; reloginRetries += 1; if (reloginRetries > 3) { log('连播模式多次重登仍继续不下去，先跳过这门课'); reloginRetries = 0; } continue; }
         continue;
       }
-      const fb = await legacyCourse(course, ocr);
-      if (fb === 'needLogin') { needLogin = true; break; }
-      if (fb === 'stopped') { stopped = true; break; }
-      if (fb === 'relogin') { qi -= 1; reloginRetries += 1; if (reloginRetries > 3) { log('连播模式多次重登仍继续不下去，先跳过这门课'); reloginRetries = 0; } continue; }
-      continue;
-    }
-    netFails.delete(course.courseId);
-    let items = rec.list;
-    let sum = summarize(items);
-    recordState.set(course.courseId, { done: sum.done, total: sum.total });
-    course.record = sum;
-    course.recordProgress = sum.total ? Math.round((sum.done / sum.total) * 100) : 0;
-    log(`学习记录：${sum.done}/${sum.total} 已学 · 未学 ${sum.unlearned} · 未学完 ${sum.partial} · 还差 ${fmtLong(sum.remaining)}`);
-    writeStatus({ state: 'course-record', course: statusCourse(course), record: sum });
-    // 实时快照：界面的「学习记录」直接用这份，不再另开浏览器
-    liveCourses.set(String(course.courseId), snapshotCourse(course, rec));
-    publishLive();
+      netFails.delete(course.courseId);
+      let items = rec.list;
+      let sum = summarize(items);
+      recordState.set(course.courseId, { done: sum.done, total: sum.total });
+      course.record = sum;
+      course.recordProgress = sum.total ? Math.round((sum.done / sum.total) * 100) : 0;
+      log(`学习记录：${sum.done}/${sum.total} 已学 · 未学 ${sum.unlearned} · 未学完 ${sum.partial} · 还差 ${fmtLong(sum.remaining)}`);
+      writeStatus({ state: 'course-record', course: statusCourse(course), record: sum });
+      // 实时快照：界面的「学习记录」直接用这份，不再另开浏览器
+      liveCourses.set(String(course.courseId), snapshotCourse(course, rec));
+      publishLive();
 
-    if (!sum.total) { log('这门课没有视频记录，跳过'); continue; }
-    let pending = items.filter((x) => !x.done && !x.locked);
-    if (!pending.length) {
-      log('《' + course.title + '》学习记录已全部「已学」，视为 100%');
-      writeStatus({ state: 'skip-done', course: statusCourse(course), record: sum });
-      continue;
-    }
-    if (onlyNode) pending = pending.filter((x) => x.nodeId === onlyNode);
-
-    // 目录顺序（节点页左侧列表）。拿不到就退回接口顺序
-    let order = [];
-    if (!planOnly) {
-      const ok = await enterCourse(course, ocr);
-      if (ok) order = await readCatalogOrder(page).catch(() => []);
-      if (!order.length) order = items.map((x) => x.nodeId);
-    } else {
-      order = items.map((x) => x.nodeId);
-    }
-    pending = orderByCatalog(pending, order);
-    if (limit) pending = pending.slice(0, limit);
-
-    log(`待补 ${pending.length} 个视频：` + pending.slice(0, 6).map((x) => x.name).join(' / ') + (pending.length > 6 ? ' …' : ''));
-    if (planOnly) {
-      for (const it of pending) {
-        log(`  · ${it.name} | 状态 ${it.stateText} | 视频 ${fmt(it.videoSeconds)} | 已计 ${fmt(it.studiedSeconds)} | 剩余 ${fmt(it.remaining)} | 续播 ${fmt(resumePosition(it))}`);
+      if (!sum.total) { log('这门课没有视频记录，跳过'); continue; }
+      let pending = items.filter((x) => !x.done && !x.locked);
+      if (!pending.length) {
+        log('《' + course.title + '》学习记录已全部「已学」，视为 100%');
+        writeStatus({ state: 'skip-done', course: statusCourse(course), record: sum });
+        continue;
       }
-      continue;
-    }
+      if (onlyNode) pending = pending.filter((x) => x.nodeId === onlyNode);
 
-    let doneCount = 0;
-    let failed = [];
-    for (let i = 0; i < pending.length; i++) {
-      if (stopping()) { stopped = true; break; }
-      let item = pending[i];
-      // 播放前再确认一次：别的窗口/平台侧可能已经学完，避免整段重看
-      try {
-        const fresh = await fetchNodeRecord(page, course.courseId, item.nodeId, item.name);
-        if (fresh) {
-          item = fresh;
-          if (fresh.done) { log('已达标，跳过：' + item.name); continue; }
-        }
-      } catch (e) {}
-      const info = { index: i + 1, total: pending.length, remaining: item.remaining };
-      let r = await playNode(course, item, info, ocr);
-      // 断网导致本节没播成：网络回来后补一次，不直接算失败
-      if (!r.ok && r.network && !r.stopped && !r.needLogin && !stopping()) {
-        log('网络原因没播成，等网络恢复后重试本节');
-        if (await waitOnline()) r = await playNode(course, item, info, ocr);
-      }
-      if (r.needLogin) { needLogin = true; break; }
-      if (r.stopped) { stopped = true; break; }
-      if (r.ok) {
-        doneCount += 1;
-        const s = recordState.get(course.courseId) || { done: 0, total: pending.length };
-        s.done += 1;
-        recordState.set(course.courseId, s);
-        if (!planAutoNext) {
-          log('本节已达标；「自动下一节」已关闭，先停在这里');
-          settingStop = true;
-          break;
-        }
+      // 目录顺序（节点页左侧列表）。拿不到就退回接口顺序
+      let order = [];
+      if (!planOnly) {
+        const ok = await enterCourse(course, ocr);
+        if (ok) order = await readCatalogOrder(page).catch(() => []);
+        if (!order.length) order = items.map((x) => x.nodeId);
       } else {
-        failed.push(item);
+        order = items.map((x) => x.nodeId);
       }
-      await persistSession(false);
-    }
-    if (stopped || needLogin) break;
+      pending = orderByCatalog(pending, order);
+      if (limit) pending = pending.slice(0, limit);
 
-    // 收尾复核：以记录为准判断这门课是否 100%
-    let after = null;
-    try { after = await fetchCourseRecord(page, course.courseId); } catch (e) {}
-    if (after) {
-      const s2 = summarize(after.list);
-      course.record = s2;
-      course.recordProgress = s2.total ? Math.round((s2.done / s2.total) * 100) : 0;
-      recordState.set(course.courseId, { done: s2.done, total: s2.total });
-      const left = after.list.filter((x) => !x.done);
-      if (!left.length) log('《' + course.title + '》学习记录 100%（' + s2.done + '/' + s2.total + ' 已学）');
-      else log('《' + course.title + '》学习记录 ' + s2.done + '/' + s2.total + '，仍有 ' + left.length + ' 个未达标：' + left.slice(0, 5).map((x) => x.name).join(' / ') + (left.length > 5 ? ' …' : ''));
-      writeStatus({ state: left.length ? 'course-partial' : 'course-done', course: statusCourse(course), record: s2 });
-    } else if (failed.length) {
-      log('有 ' + failed.length + ' 个节点本轮未达标，下次运行会继续补');
+      log(`待补 ${pending.length} 个视频：` + pending.slice(0, 6).map((x) => x.name).join(' / ') + (pending.length > 6 ? ' …' : ''));
+      if (planOnly) {
+        for (const it of pending) {
+          log(`  · ${it.name} | 状态 ${it.stateText} | 视频 ${fmt(it.videoSeconds)} | 已计 ${fmt(it.studiedSeconds)} | 剩余 ${fmt(it.remaining)} | 续播 ${fmt(resumePosition(it))}`);
+        }
+        continue;
+      }
+
+      let doneCount = 0;
+      let failed = [];
+      for (let i = 0; i < pending.length; i++) {
+        if (stopping()) { stopped = true; break; }
+        let item = pending[i];
+        // 播放前再确认一次：别的窗口/平台侧可能已经学完，避免整段重看
+        try {
+          const fresh = await fetchNodeRecord(page, course.courseId, item.nodeId, item.name);
+          if (fresh) {
+            item = fresh;
+            if (fresh.done) { log('已达标，跳过：' + item.name); continue; }
+          }
+        } catch (e) {}
+        const info = { index: i + 1, total: pending.length, remaining: item.remaining };
+        let r = await playNode(course, item, info, ocr);
+        // 断网导致本节没播成：网络回来后补一次，不直接算失败
+        if (!r.ok && r.network && !r.stopped && !r.needLogin && !stopping()) {
+          log('网络原因没播成，等网络恢复后重试本节');
+          if (await waitOnline()) r = await playNode(course, item, info, ocr);
+        }
+        if (r.needLogin) { needLogin = true; break; }
+        if (r.stopped) { stopped = true; break; }
+        if (r.ok) {
+          doneCount += 1;
+          const s = recordState.get(course.courseId) || { done: 0, total: pending.length };
+          s.done += 1;
+          recordState.set(course.courseId, s);
+          if (!planAutoNext) {
+            log('本节已达标；「自动下一节」已关闭，先停在这里');
+            settingStop = true;
+            break;
+          }
+        } else {
+          failed.push(item);
+        }
+        await persistSession(false);
+      }
+      if (stopped || needLogin) break;
+
+      // 收尾复核：以记录为准判断这门课是否 100%
+      let after = null;
+      try { after = await fetchCourseRecord(page, course.courseId); } catch (e) {}
+      if (after) {
+        const s2 = summarize(after.list);
+        course.record = s2;
+        course.recordProgress = s2.total ? Math.round((s2.done / s2.total) * 100) : 0;
+        recordState.set(course.courseId, { done: s2.done, total: s2.total });
+        const left = after.list.filter((x) => !x.done);
+        if (!left.length) log('《' + course.title + '》学习记录 100%（' + s2.done + '/' + s2.total + ' 已学）');
+        else log('《' + course.title + '》学习记录 ' + s2.done + '/' + s2.total + '，仍有 ' + left.length + ' 个未达标：' + left.slice(0, 5).map((x) => x.name).join(' / ') + (left.length > 5 ? ' …' : ''));
+        writeStatus({ state: left.length ? 'course-partial' : 'course-done', course: statusCourse(course), record: s2 });
+      } else if (failed.length) {
+        log('有 ' + failed.length + ' 个节点本轮未达标，下次运行会继续补');
+      }
+      if (settingStop) break;
+  }
+
+    if (stopped || needLogin || settingStop) break;
+    // 只有"全部课程都达标"才值得再读一次列表；定向运行（单课/单节点/限量）不追问
+    const todo0 = Array.from(recordState.values());
+    const allDone0 = todo0.length > 0 && todo0.every((s) => s.total === 0 || s.done >= s.total);
+    if (!allDone0 || round >= 4 || onlyCourse || fromCourse || onlyNode || limit || planOnly) break;
+    writeStatus({ state: 'course-record', message: '全部完成，正在核对课程列表' });
+    const latest = await rereadCourseList();
+    if (!latest || !latest.length) break;
+    const known = new Set(queue.map((c) => String(c.courseId)));
+    const added = latest.filter((c) => !known.has(String(c.courseId)));
+    if (!added.length) {
+      log('课程列表没有新增，学习结束');
+      break;
     }
-    if (settingStop) break;
+    log('课程列表新增 ' + added.length + ' 门：' + added.map((c) => '《' + c.title + '》').join(' ') + '，继续学习');
+    queue = queue.concat(added);
   }
 
   if (stopped) writeStatus({ state: 'idle', stopped: true });

@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'">
 <title>小兔助手</title>
 <style>
@@ -14,25 +15,25 @@
   }
   :root {
     --s: 1;
-    --surface: #fffdfa;
-    --line: #fde7ef;
-    --line-strong: #fbcfe8;
-    --ink: #4a2b3a;
-    --ink-2: #6b625c;
-    --ink-3: #786c66;
-    --accent: #f47abd;
-    --accent-deep: #a63d6b;
-    --accent-soft: rgba(249, 168, 212, .24);
-    --ok: #0e6d7a;
+    --surface: #ffffff;
+    --line: #ece1e5;
+    --line-strong: #dfc9d2;
+    --ink: #2f2a2c;
+    --ink-2: #565054;
+    --ink-3: #857c81;
+    --accent: #c9739a;
+    --accent-deep: #8f4162;
+    --accent-soft: rgba(198, 122, 156, .14);
+    --ok: #14636d;
     --warn: #8a5a00;
     --danger: #a3345c;
-    --shadow: 0 12px 30px rgba(166, 61, 107, .16);
+    --shadow: 0 10px 28px rgba(56, 42, 48, .14);
   }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
   * { box-sizing: border-box; }
   body {
     cursor: grab; user-select: none;
-    font-family: "Nunito", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Nunito", sans-serif;
     color: var(--ink);
   }
   .wrap {
@@ -63,6 +64,7 @@
     font-size: calc(11px * var(--s)); line-height: calc(20px * var(--s)); font-weight: 700; font-variant-numeric: tabular-nums;
   }
   .sub { font-size: calc(12px * var(--s)); line-height: calc(17px * var(--s)); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub:empty { display: none; }
   .rows { margin-top: calc(6px * var(--s)); display: grid; gap: calc(6px * var(--s)); }
   .acc-row { min-width: 0; }
   .acc-head { display: flex; align-items: baseline; gap: calc(6px * var(--s)); min-width: 0; }
@@ -358,10 +360,10 @@
     else if (it.phase === 'need-login') { stateText = '登录失效'; pct = 0; }
     else if (it.phase === 'error') { stateText = '运行异常'; pct = 0; }
     else if (it.state === 'course-start' && course) stateText = '进入课程';
-    else if (n) stateText = '第 ' + n.index + '/' + (n.total || '?') + ' 节' + (remain(n) ? ' · ' + remain(n) : '');
+    else if (n) stateText = '第 ' + n.index + '/' + (n.total || '?') + ' 节' + (remain(n) ? '，' + remain(n) : '');
     else stateText = '播放中';
     return {
-      name: shortPlatform(it.platformLabel) + (it.account ? ' · ' + it.account : ''),
+      name: shortPlatform(it.platformLabel) + (it.account ? ' ' + it.account : ''),
       pct: Math.round(pct),
       state: stateText,
       alert: it.phase === 'error' || it.phase === 'need-login' || it.state === 'captcha',
@@ -417,7 +419,7 @@
 
     if (s.state === 'done') {
       titleEl.textContent = s.title || '看完啦';
-      subEl.textContent = (s.doneLabel ? s.doneLabel + ' · ' : '') + '课程全部完成';
+      subEl.textContent = (s.doneLabel ? s.doneLabel + '  ' : '') + '课程全部完成';
       badgeEl.hidden = true;
       renderRows([]);
     } else if (active) {
@@ -430,8 +432,8 @@
         : relogin
           ? '登录掉了，正在自动重新登录'
         : items.length === 1
-          ? (items[0].platformLabel || '') + (items[0].account ? ' · ' + items[0].account : '')
-          : '多个账号正在学习';
+          ? (items[0].platformLabel || '') + (items[0].account ? ' ' + items[0].account : '')
+          : '';
       badgeEl.hidden = false;
       badgeEl.textContent = String(s.count || items.length);
       renderRows(items);

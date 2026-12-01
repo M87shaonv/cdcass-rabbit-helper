@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ocrBase, ocrHealth, freePort, startOcrServer, resolveOcrHome, killPid, ocrHomeUsable, probeRuntime } from '../engine/lib/ocr.mjs';
 import { createCloak } from '../engine/lib/winwindow.mjs';
+import { killOrphanBrowsers } from '../engine/lib/orphans.mjs';
 import { stateAge } from '../engine/lib/session.mjs';
 import { SITES, previewKey, siteHost } from '../engine/sites.mjs';
 import { APP_NAME, DATA_DIR_NAME, LEGACY_DATA_DIRS, resolveDataHome, legacyAppDataDirs } from './datahome.mjs';
@@ -1192,6 +1193,11 @@ function finishRun(runKey, exitCode) {
   const c = cloak;
   if (c) c.drop(runKey).catch(() => {});
   if (exitCode === 0) lastDone = { at: Date.now(), label: r.label || r.username || '' };
+  // 引擎可能没走完收尾就被系统结束（崩溃/任务管理器/断电）：这个账号的浏览器若还在，
+  // 它就没人管了，窗口会停在屏幕左上角。这里按 profile 精确清一次，不动别的账号。
+  killOrphanBrowsers({ onlyProfile: profileDirOf(runKey), log: bootLog })
+    .then((res) => { if (res && res.killed) log('[' + runKey + '] 已清理残留浏览器 ' + res.killed + ' 个'); })
+    .catch(() => {});
   pushPet();
   flushPendingRecords(runKey);
   setTimeout(drainQueue, 0);
@@ -2550,6 +2556,9 @@ if (PROBE) {
       if (f.gpu_compositing && !/enabled/i.test(f.gpu_compositing)) bootLog('gpu compositing 未启用：' + f.gpu_compositing);
     } catch (e) { bootLog('gpu features fail ' + (e && e.message)); }
     fs.mkdirSync(path.join(dataHome, 'logs'), { recursive: true });
+    // 上一轮如果是被强杀/崩溃/断电结束，引擎和它拉起的浏览器会留在系统里，窗口停在屏幕
+    // 左上角还带着恢复气泡。开窗口之前先按自己的特征清干净（只认 .profiles 与 engine 目录）。
+    killOrphanBrowsers({ dataHome, engineDir, log: bootLog }).catch(() => {});
     await startHub();
     // OCR 鉴权 token：外部指定的服务（CDCAS_OCR）不归我们管；自己拉起的服务必须带 token
     if (String(process.env.CDCAS_OCR || '').trim()) delete process.env.CDCAS_OCR_TOKEN;

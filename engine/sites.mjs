@@ -64,7 +64,9 @@ export const HIDDEN_ARGS = [
   '--disable-renderer-backgrounding',
   '--disable-background-timer-throttling',
 ];
-// 多账号时每个 profile 都是一套独立 Chrome：关掉组件更新/后台联网/翻译等纯浪费的后台任务
+// 多账号时每个 profile 都是一套独立 Chrome：关掉组件更新/后台联网/翻译等纯浪费的后台任务。
+// 后半段全部是"别在屏幕上冒东西"：崩溃恢复气泡、恢复上次页面、默认浏览器提示、权限询问、
+// 搜索选择页、错误对话框。程序异常退出后重启，屏幕上不该出现任何 Chrome 自己的窗口。
 const BASE_ARGS = [
   '--disable-blink-features=AutomationControlled',
   '--no-first-run',
@@ -79,9 +81,17 @@ const BASE_ARGS = [
   '--disable-client-side-phishing-detection',
   '--metrics-recording-only',
   '--disk-cache-size=52428800',
+  '--disable-session-crashed-bubble',
+  '--hide-crash-restore-bubble',
+  '--disable-infobars',
+  '--disable-search-engine-choice-screen',
+  '--disable-crash-reporter',
+  '--noerrdialogs',
+  '--deny-permission-prompts',
 ];
 const BASE_FEATURES = [
   'Translate', 'MediaRouter', 'OptimizationHints', 'InterestFeedContentSuggestions', 'AutofillServerCommunication',
+  'DialMediaRouteProvider', 'GlobalMediaControls', 'PasswordLeakDetection', 'PrivacySandboxSettings4', 'ChromeWhatsNewUI',
 ];
 
 export const chromeLaunch = (opts = {}) => {
