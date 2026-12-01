@@ -81,6 +81,9 @@ async function callApi(page, params) {
     }
   }, url).catch(() => null);
   if (!data || !data.ok || !data.json) {
+    // 接口返回 HTML（登录页/错误页）而不是 JSON，多半是会话已经失效
+    const looksHtml = !!(data && typeof data.text === 'string' && /<\s*(!doctype|html|head|body)/i.test(data.text));
+    if (looksHtml) throw new Error('学习记录接口返回的不是 JSON（登录可能已失效）');
     throw new Error('学习记录接口不可用' + (data && data.status ? '（HTTP ' + data.status + '）' : ''));
   }
   const j = data.json;

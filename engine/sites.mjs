@@ -102,6 +102,9 @@ export const chromeLaunch = (opts = {}) => {
     viewport: defaultViewport,
     locale: 'zh-CN',
     timezoneId: 'Asia/Shanghai',
+    // 学校平台常有证书过期/证书链不全（如 taiskeji 的 ERR_CERT_DATE_INVALID），
+    // 这套 profile 只访问该平台，忽略证书错误比直接打不开更有用
+    ignoreHTTPSErrors: true,
     env,
     args: BASE_ARGS
       .concat(['--disable-features=' + features.join(',')])

@@ -137,7 +137,7 @@
         <div class="pop-row"><label for="style-opacity">透明</label><input id="style-opacity" type="range" min="30" max="100" step="5" value="100"><output id="style-opacity-val">100%</output></div>
       </div>
       <div class="about-card" id="about-card">
-        <div class="about-brand">小兔助手 <span id="about-version">v0.4.3</span></div>
+        <div class="about-brand">小兔助手 <span id="about-version">v0.4.4</span></div>
         <p class="about-line">如果这个项目帮到了你，欢迎请我喝一杯奶茶。打赏完全自愿，不影响任何功能。</p>
         <p class="about-line">该软件完全免费，若付费使用，立即退款投诉。</p>
         <p class="about-line">如有反馈或其他项目需求，欢迎咨询邮箱：<span class="about-mail">2703966790@qq.com</span></p>
@@ -384,6 +384,7 @@
       if (st.state === 'need-login') return ['需要登录', 'danger'];
       if (st.state === 'error') return ['异常', 'danger'];
       if (st.state === 'offline') return ['等待网络', 'warn'];
+      if (st.state === 'relogin') return ['自动重登', 'warn'];
       if (st.state === 'reload') return ['重新加载', 'warn'];
       if (st.state === 'idle') return [st.stopped ? '已停止' : '本轮结束', 'neutral'];
     }
@@ -412,6 +413,7 @@
       if (st.state === 'course-partial') return '仍有未达标，下轮继续';
       if (st.state === 'done') return '全部完成';
       if (st.state === 'offline') return '等待网络中，恢复网络自动继续';
+      if (st.state === 'relogin') return st.message || '登录已失效，正在自动重新登录';
       if (st.state === 'reload') return '画面卡住，正在重新加载';
       if (st.plan) return '补学 ' + st.plan.index + '/' + st.plan.total + (st.node ? ' · 第 ' + st.node.index + '/' + (st.node.total || '?') + ' 节' : '');
       if (st.node) return '第 ' + st.node.index + '/' + (st.node.total || '?') + ' 节';

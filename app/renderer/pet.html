@@ -349,6 +349,7 @@
     if (n && n.duration) pct = Math.min(100, (n.currentTime / n.duration) * 100);
     else if (course && course.progress != null) pct = Math.min(100, Number(course.progress) || 0);
     if (it.state === 'offline') stateText = '等待网络中';
+    else if (it.state === 'relogin') stateText = '登录失效，自动重登中';
     else if (it.state === 'captcha') stateText = '等待验证码';
     else if (it.phase === 'login') stateText = '正在登录';
     else if (it.phase === 'preparing') stateText = '准备中';
@@ -422,9 +423,12 @@
     } else if (active) {
       const alert = items.some((x) => x.phase === 'error' || x.phase === 'need-login' || x.state === 'captcha');
       const offline = items.some((x) => x.state === 'offline');
-      titleEl.textContent = alert ? '需要看一下' : offline ? '晕晕的' : '刷课中';
+      const relogin = items.some((x) => x.state === 'relogin');
+      titleEl.textContent = alert ? '需要看一下' : offline ? '晕晕的' : relogin ? '重新登录中' : '刷课中';
       subEl.textContent = offline
         ? '等待网络中，恢复网络自动继续'
+        : relogin
+          ? '登录掉了，正在自动重新登录'
         : items.length === 1
           ? (items[0].platformLabel || '') + (items[0].account ? ' · ' + items[0].account : '')
           : '多个账号正在学习';

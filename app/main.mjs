@@ -596,6 +596,8 @@ function applyDefaults(cfg) {
   };
   if (cfg.ocrAuto === undefined) cfg.ocrAuto = true;
   cfg.ocrAuto = cfg.ocrAuto !== false;
+  // 登录学校：{ 平台: { id, name } }，首次自动登录成功后记住（登录页学校下拉是必填项）
+  if (!cfg.schools || typeof cfg.schools !== 'object') cfg.schools = {};
   // 自定义域名：{ 域名: { name } }，和内置平台同一套读行逻辑，只是换了 origin
   if (!cfg.customSites || typeof cfg.customSites !== 'object') cfg.customSites = {};
   for (const k of Object.keys(cfg.customSites)) {
@@ -634,6 +636,23 @@ function decryptAccount(acc) {
   return acc.passwordPlain || '';
 }
 function hasAccountPassword(acc) { return !!(acc && (acc.passwordEnc || acc.passwordPlain)); }
+
+// 登录学校：这套平台只对应成都文理学院，记住一次后面都用它（登录页有必选的下拉）
+function schoolOf(platform) {
+  const cfg = loadConfig();
+  const hit = cfg.schools && cfg.schools[platform];
+  return hit && hit.id ? String(hit.id) : '';
+}
+function saveSchool(platform, id, name) {
+  if (!platform || !id) return;
+  const cfg = loadConfig();
+  const schools = Object.assign({}, cfg.schools || {});
+  const old = schools[platform] || {};
+  if (String(old.id || '') === String(id) && String(old.name || '') === String(name || '')) return;
+  schools[platform] = { id: String(id), name: String(name || ''), at: new Date().toISOString() };
+  saveConfig({ schools });
+  log('[' + platform + '] 已记住登录学校：' + (name || id) + '（' + id + '）');
+}
 
 function childEnv(extra = {}) {
   const ocr = ocrState.state === 'ready' ? ocrState.base : '0';
@@ -893,6 +912,7 @@ function runLogin(platform, acc, pass, runKey) {
       CDCAS_PROFILE: runKey,
       CDCAS_HIDDEN: cfg.hideWindow !== false ? '1' : '0',
       CDCAS_BROWSER: cfg.browser || 'auto',
+      CDCAS_SCHOOL: schoolOf(platform),
     });
     // stdio 带 ipc：账号密码走匿名管道，不写文件、不进环境变量（Chrome 也就继承不到）
     const child = spawn(process.execPath, [path.join(engineDir, 'login.mjs'), platform], {
@@ -905,11 +925,19 @@ function runLogin(platform, acc, pass, runKey) {
       if (hiddenNow()) cloakHide(runKey);
     });
     child.on('message', (m) => {
-      if (!m || m.t !== 'auth-ready') return;
-      try { child.send({ t: 'auth', user: (acc && acc.username) || '', pass: pass || '' }); } catch (e) {}
+      if (!m) return;
+      if (m.t === 'school') { saveSchool(platform, m.id, m.name); return; }
+      if (m.t !== 'auth-ready') return;
+      try { child.send({ t: 'auth', user: (acc && acc.username) || '', pass: pass || '', school: schoolOf(platform) }); } catch (e) {}
     });
-    child.on('exit', (code) => { r.loginProc = null; resolve(code == null ? 1 : code); });
-    child.on('error', (e) => { log('[' + runKey + '] 登录进程启动失败：' + e.message); r.loginProc = null; resolve(1); });
+    // 登录进程卡死（例如验证码页一直没人处理）时不能无限挂着：10 分钟强制收尾
+    const watchdog = setTimeout(() => {
+      if (r.loginProc !== child) return;
+      log('[' + runKey + '] 登录超过 10 分钟未完成，结束登录进程重试');
+      try { killTree(child.pid); } catch (e) {}
+    }, 10 * 60 * 1000);
+    child.on('exit', (code) => { clearTimeout(watchdog); r.loginProc = null; resolve(code == null ? 1 : code); });
+    child.on('error', (e) => { clearTimeout(watchdog); log('[' + runKey + '] 登录进程启动失败：' + e.message); r.loginProc = null; resolve(1); });
   });
 }
 function hiddenNow() { return loadConfig().hideWindow !== false; }
@@ -952,8 +980,16 @@ async function beginRun(platform, accountId) {
       log('[' + runKey + '] 检查登录状态…');
       await cloakTarget(runKey, { path: profileDirOf(runKey) });
       if (hiddenNow()) cloakHide(runKey);
-      const code = await runLogin(platform, accNow, pass, runKey);
+      const code0 = await runLogin(platform, accNow, pass, runKey);
+      let code = code0;
       if (r.stopping || code === 4) { setPhase(runKey, 'idle'); finishRun(runKey); return; }
+      // 登录失败（验证码抖动、页面慢）先自己再试一次，别急着把用户叫来处理
+      if (code === 3 && pass) {
+        log('[' + runKey + '] 首次登录未成功，10 秒后自动再试一次');
+        for (let i = 0; i < 10 && !r.stopping; i++) await new Promise((rr) => setTimeout(rr, 1000));
+        if (!r.stopping) code = await runLogin(platform, accNow, pass, runKey);
+        if (r.stopping || code === 4) { setPhase(runKey, 'idle'); finishRun(runKey); return; }
+      }
       if (code !== 0) {
         r.reason = lockedKeys.has(runKey) ? '密码需要重新输入（数据目录变更），账号和登录记录都保留' : '自动登录未完成';
         setPhase(runKey, 'need-login', { code });
@@ -976,10 +1012,22 @@ async function beginRun(platform, accountId) {
         CDCAS_HIDDEN: cfg.hideWindow !== false ? '1' : '0',
         CDCAS_BROWSER: cfg.browser || 'auto',
         CDCAS_SCRIPT_CFG: JSON.stringify(cfg.script || {}),
+        CDCAS_SCHOOL: schoolOf(platform),
       }),
       windowsHide: true,
+      // stdio 带 ipc：引擎在运行中发现登录失效时，可以向主进程要一次账号密码就地重登
+      stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
     });
     wireChild(r.engine, runKey);
+    r.engine.on('message', (m) => {
+      if (!m) return;
+      if (m.t === 'school') { saveSchool(platform, m.id, m.name); return; }
+      if (m.t !== 'auth-ready') return;
+      const c = loadConfig();
+      const a = accountOf(c, platform, accountId);
+      const p = (a && !lockedKeys.has(runKey) && decryptAccount(a)) || '';
+      try { r.engine.send({ t: 'auth', user: (a && a.username) || '', pass: p, school: schoolOf(platform) }); } catch (e) {}
+    });
     setLive(runKey, runKey === focusKey);
     cloakTarget(runKey, { path: profileDirOf(runKey), parent: r.engine.pid }).then(() => {
       if (hiddenNow()) cloakHide(runKey);
@@ -1226,6 +1274,11 @@ function pollStatus() {
     try { data = JSON.parse(raw); } catch (e) { continue; }
     const r = runs.get(key);
     if (r && r.startedAt && Date.parse(data.updatedAt || 0) < r.startedAt - 5000) continue;
+    // 引擎已经正常播起来了，说明这一轮登录是好的：把"自动重登次数"清零，
+    // 否则一天里断断续续失效三次后就再也不会自动重登了
+    if (r && r.restarts && /^(playing|course-record|node-done|course-done|course-partial)$/.test(String(data.state || ''))) {
+      r.restarts = 0;
+    }
     statusCache.set(key, { raw, obj: data, mtime: st.mtimeMs });
     send('app:status', { key, data });
     changed = true;

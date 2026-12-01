@@ -12,6 +12,7 @@ import { loadState, saveState } from './lib/session.mjs';
 import { ensureOcr, ocrImage } from './lib/ocr.mjs';
 import { startLive } from './lib/live.mjs';
 import { closeLayers, refreshCaptcha, submitLogin, solveCaptchaWithOcr, manualCaptchaLogin } from './lib/captcha.mjs';
+import { autoLogin } from './lib/auth-flow.mjs';
 import { sleep } from './lib/util.mjs';
 
 const args = process.argv.slice(2);
@@ -226,44 +227,31 @@ try {
   if (ocrOff) log('自动验证码已关闭，登录验证码改为手动输入');
   else log('OCR 服务：' + (ocr.ok ? (ocr.started ? '已自动启动' : '已连接') : '未连接' + (ocr.reason ? '（' + ocr.reason + '）' : '')));
 
-  await page.goto(site.origin + '/user/login', { waitUntil: 'domcontentloaded', timeout: 45000 });
-  await page.waitForSelector('#username', { timeout: 30000 });
-  await fillForm();
-
-  // 验证码行由登录脚本动态插入，稍等片刻再判断；个别租户确实没有验证码则直接提交
-  const hasCode = await page.waitForSelector('#code', { timeout: 2000 }).then(() => true).catch(() => false);
+  // 全自动登录：选学校 → 填表 → 验证码（OCR 多轮换图）→ 提交 → 校验，逻辑统一在 lib/auth-flow.mjs
   let login = { ok: false, reason: '', message: '' };
-
-  if (!hasCode) {
-    log('登录页无验证码，直接提交');
-    report.attempts.push({ attempt: 'direct', mode: 'direct', ok: false });
-    await submitLogin(page);
-    login = { ok: await waitLoginDone(12000), reason: 'direct-failed', message: '' };
-    report.attempts[report.attempts.length - 1].ok = login.ok;
-  } else if (ocr.ok) {
-    login = await solveCaptchaWithOcr(page, {
-      maxTries: 4,
-      isLoginPage: onLoginPage,
-      checkStop,
+  try {
+    login = await autoLogin(page, {
+      origin: site.origin, user, pass, ocr,
       log,
-      readCode: readCaptcha,
-      onAttempt: ({ try: n, code }) => report.attempts.push({ attempt: 'ocr-' + n, mode: 'ocr', code, ok: false }),
-      onResult: ({ try: n, ok, layer }) => {
-        const rec = report.attempts.find((a) => a.attempt === 'ocr-' + n);
-        if (rec) { rec.ok = ok; if (layer) rec.layer = layer; }
+      checkStop,
+      schoolId: process.env.CDCAS_SCHOOL || '',
+      onSchool: (id, name) => {
+        log('学校已确定：' + (name || id) + '（' + id + '）');
+        if (typeof process.send === 'function') { try { process.send({ t: 'school', id: String(id), name: name || '' }); } catch (e) {} }
       },
+      writeStatus: (obj) => { if (obj && obj.message) log('登录状态：' + obj.message); },
+      maxOcrTries: 5,
     });
-    if (!login.ok && login.reason !== 'credentials') {
-      log('OCR 未能通过（' + (login.reason === 'exhausted' ? '已试 ' + login.tries + ' 次' : login.reason) + '），转为手动输入验证码');
-    }
-  } else {
-    log('OCR 不可用，直接手打验证码');
-    login = { ok: false, reason: 'ocr-unavailable', message: '' };
+  } catch (e) {
+    if (e instanceof StopError) throw e;
+    log('自动登录异常：' + (e && e.message || e));
+    login = { ok: false, reason: 'error', message: String(e && e.message || e) };
   }
+  report.attempts.push({ attempt: 'auto', mode: 'auto', ok: !!login.ok, reason: login.reason || '' });
 
-  // OCR 不可用/失败：表单还在，换一张验证码交给用户在客户端预览里手打；输错可重新输入，直到超时
-  if (hasCode && !login.ok && login.reason !== 'credentials') {
-    await closeLayers(page);
+  // OCR 实在过不去、也没完成登录：表单还在时再给一次手打机会（预览里直接输）
+  if (!login.ok && login.reason !== 'credentials' && onLoginPage()) {
+    await closeLayers(page).catch(() => {});
     await refreshCaptcha(page).catch(() => {});
     if (hidden) log('验证码改为手动输入：请在客户端预览里点验证码框直接输入（需要原生窗口可点「显示窗口」）');
     const manualOk = await manualCaptchaLogin(page, { isLoginPage: onLoginPage, checkStop, log, timeoutMs: 300000 });

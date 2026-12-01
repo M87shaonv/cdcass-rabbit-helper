@@ -24,6 +24,7 @@ import { loadState, saveState } from './lib/session.mjs';
 import { ensureOcr, ocrImage } from './lib/ocr.mjs';
 import { startLive } from './lib/live.mjs';
 import { rand, sleep } from './lib/util.mjs';
+import { autoLogin, sessionProblem, dismissPopups } from './lib/auth-flow.mjs';
 import {
   fetchCourseRecord, fetchNodeRecord, summarize, orderByCatalog, resumePosition,
 } from './lib/study.mjs';
@@ -173,6 +174,77 @@ async function persistSession(force) {
   } catch (e) { log('会话快照保存失败：' + (e && e.message || e)); }
 }
 
+// —— 凭据（桌面端通过 IPC 匿名管道下发：不写文件、不进环境变量）——
+let credUser = process.env.CDCAS_USER || '';
+let credPass = process.env.CDCAS_PASS || '';
+let credSchool = process.env.CDCAS_SCHOOL || '';
+async function readAuthFromParent() {
+  if (typeof process.send !== 'function') return false;
+  return new Promise((resolve) => {
+    let done = false;
+    const fin = (v) => { if (!done) { done = true; clearTimeout(tm); resolve(v); } };
+    const tm = setTimeout(() => fin(false), 6000);
+    process.on('message', (m) => {
+      if (m && m.t === 'auth') {
+        credUser = String(m.user || credUser);
+        credPass = String(m.pass || credPass);
+        credSchool = String(m.school || credSchool);
+        fin(true);
+      }
+    });
+    try { process.send({ t: 'auth-ready' }); } catch (e) { fin(false); }
+  });
+}
+// 把学到的学校告诉桌面端，下次登录直接用它，不用再逐个试
+function reportSchool(id, name) {
+  if (!id || typeof process.send !== 'function') return;
+  try { process.send({ t: 'school', id: String(id), name: name || '' }); } catch (e) {}
+}
+
+// 会话失效（跳登录页 / 「您已被强制下线」弹窗）→ 自动重登；成功返回 true
+let reloginAt = 0;
+let reloginCount = 0;
+async function recoverSession(why, ocr) {
+  // 15 秒内重复触发（例如播放循环和打开节点同时发现）不重复登录：会话已经好了就直接放行
+  if (Date.now() - reloginAt < 15000) return !(await sessionProblem(page)).kind;
+  reloginAt = Date.now();
+  reloginCount += 1;
+  writeStatus({ state: 'relogin', message: '登录已失效，正在自动重新登录' + (why ? '：' + why : '') });
+  log('检测到登录态失效' + (why ? '（' + why + '）' : '') + '，开始自动重新登录（第 ' + reloginCount + ' 次）');
+  await dismissPopups(page).catch(() => {});
+  if (!credUser || !credPass) { log('没有可用的账号密码，无法自动登录'); return false; }
+  let ocrNow = ocr;
+  if (!ocrNow || !ocrNow.ok) {
+    try { ocrNow = await ensureOcr({ waitMs: 20000 }); } catch (e) { ocrNow = { ok: false }; }
+  }
+  let r = null;
+  try {
+    r = await autoLogin(page, {
+      origin: site.origin, user: credUser, pass: credPass, ocr: ocrNow,
+      schoolId: credSchool,
+      onSchool: (id, name) => { credSchool = String(id); reportSchool(id, name); },
+      log,
+      checkStop: () => { if (stopping()) throw Object.assign(new Error('已停止'), { stopped: true }); },
+      writeStatus,
+    });
+  } catch (e) {
+    if (e && e.stopped) throw e;
+    log('自动登录异常：' + (e && e.message || e));
+    r = { ok: false, reason: 'error', message: String(e && e.message || e) };
+  }
+  if (!r || !r.ok) {
+    log('自动重新登录失败：' + ((r && r.reason) || '') + (r && r.message ? ' · ' + r.message : ''));
+    writeStatus({
+      state: 'need-login',
+      message: (r && r.reason === 'credentials') ? '账号或密码不正确，请在账号设置里更新' : '自动登录未完成，可点预览手动登录',
+    });
+    return false;
+  }
+  log('自动重新登录成功，继续刷课');
+  await persistSession(true);
+  return true;
+}
+
 async function readCourses(p) {
   return p.evaluate(() => {
     const out = [];
@@ -279,11 +351,51 @@ async function solveCaptcha(p) {
   if (!code) { log('OCR 未连上/未识别，等待手打'); return false; }
   log('OCR 识别为 ' + code + '，开始键入');
   await p.locator('input[data-cdas-cap="1"]').first().click({ timeout: 4000 }).catch(() => {});
+  // 上一次没通过时输入框还留着旧答案：不清空会拼成错误串
+  await p.evaluate(() => {
+    const el = document.querySelector('input[data-cdas-cap="1"]');
+    if (el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+  }).catch(() => {});
   await p.keyboard.type(code, { delay: 25 });
   await sleep(rand(120, 280));
   await p.locator('[data-cdas-submit="1"]').first().click({ timeout: 4000 }).catch(() => {});
   await sleep(rand(700, 1300));
   return true;
+}
+
+// 视频验证码换图：点图片换，不行就改 src 加随机数绕缓存；顺带把上次的错误输入清掉。
+// 换完不刷新就等于下一轮又提交同一个错误答案，白耗次数。
+async function refreshVideoCaptcha(p) {
+  const read = () => p.evaluate(() => {
+    const im = document.querySelector('img[data-cdas-img="1"]');
+    return im ? (im.getAttribute('src') || '') : '';
+  }).catch(() => '');
+  const before = await read();
+  if (!before) return '';
+  await p.locator('img[data-cdas-img="1"]').first().click({ timeout: 3000 }).catch(() => {});
+  await sleep(350);
+  let after = await read();
+  if (!after || after === before) {
+    after = await p.evaluate(() => {
+      const im = document.querySelector('img[data-cdas-img="1"]');
+      if (!im) return '';
+      im.src = (im.getAttribute('src') || '').split('?')[0] + '?r=' + Math.random();
+      return im.getAttribute('src') || '';
+    }).catch(() => '');
+    // 等图片真的加载完：空白帧送去识别只会得到空串
+    await p.waitForFunction(
+      (src) => {
+        const im = document.querySelector('img[data-cdas-img="1"]');
+        return !!im && im.complete && im.naturalWidth > 0 && (im.getAttribute('src') || '') === src;
+      },
+      after, { timeout: 5000 },
+    ).catch(() => {});
+  }
+  await p.evaluate(() => {
+    const el = document.querySelector('input[data-cdas-cap="1"]');
+    if (el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+  }).catch(() => {});
+  return after;
 }
 
 // 目录顺序：节点页左侧列表的 nodeId 顺序，用来决定补学先后（和学习记录接口返回顺序无关）
@@ -305,8 +417,28 @@ function fmtLong(sec) {
 }
 
 // 进入课程详情页并落到一个节点页，拿到左侧目录顺序
-async function enterCourse(course) {
-  await page.goto(site.origin + '/user/course?courseId=' + course.courseId, { waitUntil: 'domcontentloaded', timeout: 45000 });
+async function enterCourse(course, ocr = null) {
+  const url = site.origin + '/user/course?courseId=' + course.courseId;
+  let enteredPage = false;
+  for (let i = 0; !enteredPage; i++) {
+    if (stopping()) return false;
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      enteredPage = true;
+    } catch (e) {
+      const msg = netErrorText(e).split('\n')[0].slice(0, 100);
+      log('打开课程页失败（' + msg + '）' + (i < 2 ? '，稍后重试' : ''));
+      if (i >= 2) return false;
+      if (!(await waitOnline())) return false;
+      await sleep(3000 * (i + 1));
+    }
+  }
+  // 被踢下线时课程页会跳登录页：先重登，再重新进这门课
+  const prob = await sessionProblem(page);
+  if (prob.kind) {
+    if (!(await recoverSession(prob.text || '课程页要求重新登录', ocr))) return false;
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+  }
   // 首次登录的「修改密码」提示框会挡住按钮；只点右上角 X（点确定会跳转到改密页）
   await page.evaluate(() => { for (const el of document.querySelectorAll('.layui-layer-close')) { try { el.click(); } catch (e) {} } }).catch(() => {});
   await page.waitForFunction(() => {
@@ -416,14 +548,21 @@ async function waitOnline() {
 }
 
 // 打开节点页：网络类失败一直等网络重试；其它失败重试 3 次
-async function openNode(target) {
+async function openNode(target, ocr = null) {
   let hard = 0;
   let soft = 0;
   for (;;) {
     if (stopping()) return false;
     if (!(await waitOnline())) return false;
+    const href = new URL(target.url, site.origin).href;
     try {
-      await page.goto(new URL(target.url, site.origin).href, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await page.goto(href, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      // 节点页被重定向到登录页：先原地重登，再开一次
+      const prob = await sessionProblem(page);
+      if (prob.kind) {
+        if (!(await recoverSession(prob.text || '打开节点页时要求登录', ocr))) return false;
+        await page.goto(href, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      }
       return true;
     } catch (e) {
       const msg = netErrorText(e).split('\n')[0].slice(0, 100);
@@ -462,7 +601,7 @@ async function playNode(course, item, planInfo, ocr) {
       `时长 ${fmt(target.videoSeconds)} · 已计 ${fmt(target.studiedSeconds)} · ` +
       `剩余 ${fmt(target.remaining)} · 从 ${fmt(pos)} 开始` + (attempt ? `（第 ${attempt + 1} 次补）` : ''));
 
-    let opened = await openNode(target);
+    let opened = await openNode(target, ocr);
     if (!opened) {
       log('节点页打不开（网络异常），本节先跳过，稍后重试');
       return { ok: false, item: target, network: true };
@@ -474,7 +613,7 @@ async function playNode(course, item, planInfo, ocr) {
       // 网络抖动时视频元素常常晚几秒才就绪，重开一次再等，别一上来就判死
       log('视频未就绪，重新打开本节再等一次');
       await sleep(rand(1500, 3000));
-      opened = await openNode(target);
+      opened = await openNode(target, ocr);
       if (opened) ready = await waitVideoReady(20000);
     }
     if (!ready) {
@@ -510,8 +649,29 @@ async function playNode(course, item, planInfo, ocr) {
     while (true) {
       if (stopping()) return { stopped: true };
       await sleep(2000);
-      if (page.url().includes('/user/login')) {
-        log('登录态失效，页面跳转到登录页');
+      // 登录态失效：跳登录页，或者弹出「您已被强制下线，请重新登录」（页面不一定跳转）
+      const prob = await sessionProblem(page);
+      if (prob.kind) {
+        if (await recoverSession(prob.text || '页面跳到登录页', ocr)) {
+          // 重登成功：按学习记录核对一次，再从正确位置重开本节
+          let fresh0 = null;
+          try { fresh0 = await fetchNodeRecord(page, course.courseId, target.nodeId, target.name); }
+          catch (e) { log('重登后查学习记录失败：' + netErrorText(e).split('\n')[0].slice(0, 80)); }
+          if (fresh0) {
+            if (fresh0.done) { log('重登后记录显示本节已达标'); return { ok: true, item: fresh0 }; }
+            target = fresh0;
+          }
+          if (await openNode(target, ocr)) {
+            await waitVideoReady(20000);
+            const resume0 = Math.max(0, resumePosition(target) - 2);
+            log('  重登后从 ' + fmt(resume0) + ' 继续');
+            await startPlayback(resume0, desktopCfg.muted);
+            lastT = resume0;
+            lastAdvanceAt = Date.now();
+            continue;
+          }
+        }
+        log('登录态无法自动恢复，本节先停');
         return { needLogin: true };
       }
       const st = await readNode(page);
@@ -547,10 +707,41 @@ async function playNode(course, item, planInfo, ocr) {
         log(`  ${fmt(st.currentTime)}/${fmt(st.duration)} · ${st.nodeTitle || target.name}` + (st.captcha ? ' · 验证码' : ''));
       }
       if (st.captcha) {
-        const canSolve = ocr.ok && st.captcha.type !== 'other';
-        if (canSolve && capTried < 3) { capTried++; await solveCaptcha(page); }
-        else if (canSolve) { await sleep(10000); capTried = 0; }
-        else { if (!capHinted) { capHinted = true; waitManualCaptcha(); } await sleep(5000); }
+        // 验证码按需处理：一出现就让 OCR 认；认不出立刻换图再认；服务没起来就当场拉一次。
+        // 不再按 30 秒定时巡检——定时器只会让弹验证码的那几秒白白空等。
+        const solvable = st.captcha.type !== 'other';
+        if (solvable && !ocr.ok) {
+          const again = await ensureOcr({ waitMs: 6000 }).catch(() => null);
+          if (again && again.ok) {
+            Object.assign(ocr, again);
+            capTried = 0;
+            log('识别服务已就绪，验证码改回自动识别');
+          }
+        }
+        if (solvable && ocr.ok) {
+          const solved = await solveCaptcha(page);
+          capTried += 1;
+          // 连着认不出：多半是识别服务本身不健康，当场重拉一次
+          if (!solved && capTried % 3 === 0) {
+            const again = await ensureOcr({ waitMs: 5000 }).catch(() => null);
+            if (again && again.ok) Object.assign(ocr, again);
+          }
+          // 换一张图，避免下一轮把同一个错误答案再提交一遍
+          await refreshVideoCaptcha(page);
+          if (capTried > 6) {
+            capTried = 0;
+            log('验证码连续多轮未通过，放慢节奏再试');
+            await sleep(8000);
+          } else {
+            await sleep(solved ? 1200 : 600);
+          }
+        } else if (solvable) {
+          // 服务确实拉不起来：给一次手打提示，但每轮都重新看验证码还在不在
+          if (!capHinted) { capHinted = true; waitManualCaptcha(); }
+          await sleep(1500);
+        } else {
+          await sleep(3000);   // 非图形码的验证方式只能在页面上人工处理
+        }
         lastResumeAt = Date.now();
         continue;
       }
@@ -592,7 +783,7 @@ async function playNode(course, item, planInfo, ocr) {
           }
           target = fresh2;
         }
-        const again = await openNode(target);
+        const again = await openNode(target, ocr);
         if (!again) { lastAdvanceAt = Date.now(); continue; }
         await page.evaluate(() => { for (const el of document.querySelectorAll('.layui-layer-close')) { try { el.click(); } catch (e) {} } }).catch(() => {});
         await waitVideoReady(20000);
@@ -655,7 +846,7 @@ async function playNode(course, item, planInfo, ocr) {
 // 这条路径不知道哪些已学完，只会按目录往后播，属于最后手段。
 async function legacyCourse(course, ocr) {
   log('学习记录不可用，退回页面连播模式（无法按记录跳过已学视频）');
-  const ok = await enterCourse(course);
+  const ok = await enterCourse(course, ocr);
   if (!ok) { log('课程页没有可进入的节点，跳过'); return 'skip'; }
   for (let guard = 0; guard < 200; guard++) {
     if (stopping()) return 'stopped';
@@ -671,7 +862,11 @@ async function legacyCourse(course, ocr) {
     while (!end) {
       if (stopping()) return 'stopped';
       await sleep(2500);
-      if (page.url().includes('/user/login')) return 'needLogin';
+      const prob2 = await sessionProblem(page);
+      if (prob2.kind) {
+        if (!(await recoverSession(prob2.text || '连播中登录失效', ocr))) return 'needLogin';
+        return 'relogin';   // 交回外层：重新进课程、按目录继续
+      }
       const st = await readNode(page);
       if (!st) {
         // 页面没有视频（断网错误页）：等网络；网络是好的就换下一个节点，别死等
@@ -730,6 +925,8 @@ function statusCourse(course) {  if (!course) return null;
 }
 
 try {
+  // 凭据：桌面端会在收到 auth-ready 后通过 IPC 回传账号密码（最多等 6 秒）
+  await readAuthFromParent();
   // 登录态检查：开机没网不报错退出，一直等网络回来再进（状态显示"等待网络中，恢复网络自动继续"）
   const bootUrl = site.origin + '/user/index?kind=run';
   for (let i = 0; ; i++) {
@@ -747,17 +944,49 @@ try {
       await sleep(netish ? 1500 : 3000 * (i + 1));
     }
   }
+  // 登录态失效（cookie 过期/被挤下线）：先自己重登一次，不行才交给桌面端
   if (page.url().includes('/user/login')) {
-    log('未登录，请先在客户端里登录');
-    writeStatus({ state: 'need-login' });
-    await ctx.close();
-    process.exit(3);
+    log('启动时未登录，尝试自动登录');
+    if (!(await recoverSession('启动时未登录', null))) {
+      // 有可能是登录回调/跳转的瞬时状态：再访问一次确认，真不行才上交
+      await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await sleep(1200);
+      if (page.url().includes('/user/login')) {
+        writeStatus({ state: 'need-login' });
+        await ctx.close();
+        process.exit(3);
+      }
+      log('复查已是登录态，继续');
+    }
   }
-  await page.waitForFunction(() => document.querySelector('a[href*="/user/course?courseId="]'), { timeout: 10000 }).catch(() => {});
+  // 课程卡片有时比登录回调晚渲染：抓不到就重进首页，最多 3 次
+  let gotCards = await page.waitForFunction(
+    () => document.querySelector('a[href*="/user/course?courseId="]'), { timeout: 12000 },
+  ).then(() => true).catch(() => false);
+  for (let i = 0; !gotCards && i < 2; i++) {
+    const prob = await sessionProblem(page);
+    if (prob.kind && !(await recoverSession(prob.text || '页面不是课程页', null))) break;
+    log('课程列表没出来，重新打开首页（第 ' + (i + 1) + ' 次）');
+    await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    gotCards = await page.waitForFunction(
+      () => document.querySelector('a[href*="/user/course?courseId="]'), { timeout: 12000 },
+    ).then(() => true).catch(() => false);
+  }
   // 登录有效：立刻把最新 cookie/localStorage 落盘，下次启动可直接沿用
   await persistSession(true);
   let courses = await readCourses(page);
-  log('课程：' + courses.map((c) => c.title + ' ' + c.progress + '%').join(' | '));
+  if (!courses.length && !onlyCourse) {
+    // 首页没渲染出课程卡片：常见于被踢下线、页面半加载、登录回调慢，重试几轮再下结论
+    for (let i = 0; i < 3 && !courses.length; i++) {
+      const prob = await sessionProblem(page);
+      if (prob.kind && !(await recoverSession(prob.text || '课程列表为空', null))) break;
+      log('课程列表为空，重新打开首页（第 ' + (i + 1) + ' 次）');
+      await page.goto(bootUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await sleep(2500);
+      courses = await readCourses(page);
+    }
+  }
+  log('课程：' + (courses.length ? courses.map((c) => c.title + ' ' + c.progress + '%').join(' | ') : '（没有读到课程）'));
 
   const ocrOff = process.env.CDCAS_OCR === '0';
   const ocr = ocrOff ? { ok: false, disabled: true } : await ensureOcr({ waitMs: 25000 });
@@ -771,15 +1000,25 @@ try {
     const i = courses.findIndex((c) => c.courseId === fromCourse);
     queue = i >= 0 ? courses.slice(i) : queue;
   }
+  if (!queue.length) {
+    log('没有可处理的课程（账号下没有课程，或课程列表一直没加载出来）');
+    writeStatus({ state: 'idle', message: '没有可处理的课程，请确认账号下已有课程' });
+  }
   let stopped = false;
   let needLogin = false;
   let settingStop = false;      // 用户关了「自动下一节」：补完一节就收工
   const recordState = new Map();   // courseId -> { done, total }
   const netFails = new Map();      // courseId -> 记录接口连续网络失败次数（兜底用，别无限重来）
+  let reloginRetries = 0;
 
   for (let qi = 0; qi < queue.length; qi++) {
     const course = queue[qi];
     if (stopping()) { stopped = true; log('收到停止请求，结束运行'); break; }
+    // 每门课开始前先确认会话还在：被挤下线时不要带着失效 cookie 去查记录/翻页
+    const probC = await sessionProblem(page);
+    if (probC.kind) {
+      if (!(await recoverSession(probC.text || '进入课程前登录失效', ocr))) { needLogin = true; break; }
+    }
     if (course.progress >= 100 && !onlyCourse) {
       // 卡片显示 100% 也查一次记录：记录里只要还有没学完的，就继续补
       log('《' + course.title + '》卡片显示 100%，仍以学习记录复核一次');
@@ -789,6 +1028,7 @@ try {
     let rec = null;
     let recErr = null;
     let netRetries = 0;
+    let sessRetries = 0;
     // 记录接口也会被网络抖动打断：网络类失败不算重试次数，一直等网络；
     // 接口本身不可用（平台改版之类）才退回页面连播
     for (let i = 0; i < 3 && !rec; i++) {
@@ -798,6 +1038,14 @@ try {
       catch (e) {
         recErr = e;
         const msg = netErrorText(e).split('\n')[0].slice(0, 100);
+        // 接口返回 HTML：会话被踢了，重登后重来（不消耗普通重试次数）
+        if (/不是 JSON|登录可能已失效/.test(msg) && sessRetries < 2) {
+          sessRetries += 1;
+          log('学习记录接口返回登录页，判定登录已失效，自动重登后重试');
+          if (!(await recoverSession('记录接口被重定向到登录页', ocr))) { needLogin = true; break; }
+          i -= 1;
+          continue;
+        }
         if (isNetError(e) && netRetries < 20) {
           netRetries += 1;
           log('读取学习记录失败（' + msg + '），等网络恢复后重试');
@@ -826,6 +1074,7 @@ try {
       const fb = await legacyCourse(course, ocr);
       if (fb === 'needLogin') { needLogin = true; break; }
       if (fb === 'stopped') { stopped = true; break; }
+      if (fb === 'relogin') { qi -= 1; reloginRetries += 1; if (reloginRetries > 3) { log('连播模式多次重登仍继续不下去，先跳过这门课'); reloginRetries = 0; } continue; }
       continue;
     }
     netFails.delete(course.courseId);
@@ -849,7 +1098,7 @@ try {
     // 目录顺序（节点页左侧列表）。拿不到就退回接口顺序
     let order = [];
     if (!planOnly) {
-      const ok = await enterCourse(course);
+      const ok = await enterCourse(course, ocr);
       if (ok) order = await readCatalogOrder(page).catch(() => []);
       if (!order.length) order = items.map((x) => x.nodeId);
     } else {
