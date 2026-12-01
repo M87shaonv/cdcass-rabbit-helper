@@ -22,11 +22,23 @@ $me = $PID
 $targets = New-Object System.Collections.Generic.List[int]
 $profileNeedle = [string]$cfg.profileNeedle
 $engineNeedle = [string]$cfg.engineNeedle
+$before = 0
+try { $before = [double]$cfg.before } catch {}
+function TooNew($p) {
+  if ($before -le 0) { return $false }
+  try {
+    $ct = $p.CreationDate
+    if (-not $ct) { return $false }
+    $ms = ([DateTime]$ct).ToUniversalTime().Subtract([DateTime]::UnixEpoch).TotalMilliseconds
+    return ($ms -gt $before)
+  } catch { return $false }
+}
 if ($profileNeedle) {
   foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'")) {
     $cl = [string]$p.CommandLine
     if (-not $cl) { continue }
     if ($cl.IndexOf($profileNeedle, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+    if (TooNew $p) { continue }
     $targets.Add([int]$p.ProcessId)
   }
 }
@@ -36,7 +48,8 @@ if ($engineNeedle) {
     $cl = [string]$p.CommandLine
     if (-not $cl) { continue }
     if ($cl.IndexOf($engineNeedle, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
-    if ($cl -notmatch 'run-course\\.mjs|records\\.mjs|login\\.mjs') { continue }
+    if ($cl -notmatch 'run-course\.mjs|records\.mjs|login\.mjs') { continue }
+    if (TooNew $p) { continue }
     $targets.Add([int]$p.ProcessId)
   }
 }
@@ -47,7 +60,8 @@ foreach ($id in @($targets | Sort-Object -Unique)) {
 [Console]::Out.WriteLine('killed ' + $n)
 `;
 
-// opts: { dataHome, engineDir, onlyProfile, log, timeout }
+// opts: { dataHome, engineDir, onlyProfile, before, log, timeout }
+// before = 毫秒时间戳：只清理创建时间早于它的进程（启动清理时传启动时刻，防止误杀本次新开的浏览器）
 // onlyProfile 给定时只清这一个账号的浏览器（某个引擎崩了，不影响别的账号）
 export function killOrphanBrowsers(opts = {}) {
   return new Promise((resolve) => {
@@ -58,9 +72,11 @@ export function killOrphanBrowsers(opts = {}) {
     const onlyProfile = String(opts.onlyProfile || '');
     const profileNeedle = onlyProfile || (dataHome ? path.join(dataHome, '.profiles') : '');
     if (!profileNeedle && !engineDir) return resolve({ ok: true, killed: 0 });
+    // before：只清早于这个时刻的进程，避免清掉本次刚拉起来的浏览器
     const cfg = Buffer.from(JSON.stringify({
       profileNeedle,
       engineNeedle: engineDir,
+      before: Number(opts.before) || 0,
     }), 'utf8').toString('base64');
     const script = PS.replace('__CFG__', cfg);
     const encoded = Buffer.from(script, 'utf16le').toString('base64');

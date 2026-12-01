@@ -34,6 +34,8 @@ const PET_URL = pathToFileURL(PET_FILE).href;
 const SMOKE = process.argv.includes('--smoke') && (!app.isPackaged || process.env.CDCAS_ALLOW_SMOKE === '1');
 // 账号密码保险箱探针子进程：只解密、回传、退出，不进正常启动流程
 const PROBE = !!process.env.CDCAS_VAULT_PROBE;
+// 只读考试探查：列出账号下的考试入口与页面结构，不点开始考试、不提交答案
+const EXAM_PROBE = process.argv.includes('--exam-probe') || process.env.CDCAS_EXAM_PROBE === '1';
 bootLog('module root=' + root + ' packaged=' + app.isPackaged + ' smoke=' + SMOKE + ' probe=' + PROBE);
 
 try { app.name = APP_NAME; } catch (e) { bootLog('setName fail ' + (e && e.message)); }
@@ -2174,6 +2176,56 @@ function onBeforeQuit(e) {
   }, 500);
 }
 
+// 考试只读探查：把考试入口、页面结构、JSON 接口写进 logs/exam-probe.json。
+// 严格不点「开始考试」、不提交答案，跑完直接退出。
+function runExamProbe() {
+  return new Promise((resolve) => {
+    const cfg = loadConfig();
+    const keys = platformKeys(cfg);
+    const platform = process.env.CDCAS_EXAM_PLATFORM || keys[0] || 'duxingkej';
+    const list = accountsOf(cfg, platform);
+    const acc = list.find((a) => a.username && hasAccountPassword(a)) || list[0] || {};
+    const runKey = acc && acc.id ? runKeyOf(platform, acc) : platform;
+    const pass = acc && !lockedKeys.has(runKey) ? decryptAccount(acc) : '';
+    const file = path.join(dataHome, 'logs', 'exam-probe.json');
+    let buf = '';
+    let child = null;
+    try {
+      child = spawn(process.execPath, [path.join(engineDir, 'exam.mjs'), platform], {
+        cwd: root,
+        env: childEnv({
+          CDCAS_PROFILE: runKey,
+          CDCAS_HIDDEN: '1',
+          CDCAS_BROWSER: cfg.browser || 'auto',
+          CDCAS_SCHOOL: schoolOf(platform),
+        }),
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      });
+    } catch (e) {
+      bootLog('exam probe spawn fail ' + (e && e.message));
+      console.log('[exam] spawn fail ' + (e && e.message));
+      return resolve();
+    }
+    child.on('message', (m) => {
+      if (!m || m.t !== 'auth-ready') return;
+      try { child.send({ t: 'auth', user: (acc && acc.username) || '', pass, school: schoolOf(platform) }); } catch (e) {}
+    });
+    child.stdout.on('data', (d) => { buf += String(d); });
+    child.stderr.on('data', (d) => { buf += String(d); });
+    child.on('close', (code) => {
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, buf);
+      } catch (e) {}
+      const m = buf.match(/@@exam (.*)/);
+      console.log('[exam] exit ' + code + ' saved ' + file);
+      if (m) console.log('[exam] ' + m[1].slice(0, 6000));
+      resolve();
+    });
+  });
+}
+
 function runSmoke() {
   console.log('[smoke] ready');
   const dataDir = path.join(dataHome, 'logs');
@@ -2578,8 +2630,17 @@ if (PROBE) {
     fs.mkdirSync(path.join(dataHome, 'logs'), { recursive: true });
     // 上一轮如果是被强杀/崩溃/断电结束，引擎和它拉起的浏览器会留在系统里，窗口停在屏幕
     // 左上角还带着恢复气泡。开窗口之前先按自己的特征清干净（只认 .profiles 与 engine 目录）。
-    killOrphanBrowsers({ dataHome, engineDir, log: bootLog }).catch(() => {});
+    const orphanSweep = killOrphanBrowsers({ dataHome, engineDir, before: Date.now(), log: bootLog }).catch(() => {});
     await startHub();
+    // 只读探查是一次性进程：等清理做完再拉浏览器，避免自己的进程被上一轮的清扫扫到
+    if (EXAM_PROBE) {
+      await orphanSweep;
+      await startOcr().catch(() => {});
+      await runExamProbe();
+      if (ocrState.owned && ocrState.pid) killPid(ocrState.pid);
+      app.exit(0);
+      return;
+    }
     // OCR 鉴权 token：外部指定的服务（CDCAS_OCR）不归我们管；自己拉起的服务必须带 token
     if (String(process.env.CDCAS_OCR || '').trim()) delete process.env.CDCAS_OCR_TOKEN;
     else process.env.CDCAS_OCR_TOKEN = OCR_TOKEN;
