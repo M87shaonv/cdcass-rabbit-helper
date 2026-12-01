@@ -88,6 +88,8 @@ const BASE_ARGS = [
   '--disable-crash-reporter',
   '--noerrdialogs',
   '--deny-permission-prompts',
+  // 静音时不走硬件输出的 AudioContext 需要能自行 resume（没有用户手势）
+  '--autoplay-policy=no-user-gesture-required',
 ];
 const BASE_FEATURES = [
   'Translate', 'MediaRouter', 'OptimizationHints', 'InterestFeedContentSuggestions', 'AutofillServerCommunication',

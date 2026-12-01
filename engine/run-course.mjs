@@ -530,7 +530,7 @@ async function enterCourse(course, ocr = null) {
 
 // 让视频从 pos 秒开始播（pos<=1 视为从头）
 async function startPlayback(pos, muted) {
-  return page.evaluate(({ p, m }) => {
+  return page.evaluate(async ({ p, m }) => {
     const vs = Array.from(document.querySelectorAll('video'));
     if (!vs.length) return { ok: false };
     let v = vs[0];
@@ -538,11 +538,54 @@ async function startPlayback(pos, muted) {
       const a = x.getBoundingClientRect(), b = v.getBoundingClientRect();
       if (a.width * a.height > b.width * b.height) v = x;
     }
+
+    // 静音不等于不占音频设备：只设 muted / volume=0 时 Chrome 仍会打开系统音频输出，
+    // 蓝牙耳机会被电脑占住，手机就连不上（电脑这边还听不到声音）。
+    // 把元素音频接到 sinkId=none 的 AudioContext：不产生硬件输出流，设备不被占用，
+    // 播放时钟照常前进。接管失败就退回元素静音，画面与进度不受影响。
+    const silent = async (el) => {
+      if (!el || el.__cdasSink || el.__cdasSinkFail) return;
+      let ac = null;
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        ac = new AC({ sinkId: { type: 'none' } });
+        if (ac.state === 'suspended') await ac.resume();
+        if (ac.state !== 'running') {
+          try { ac.close(); } catch (e) {}
+          el.__cdasSinkFail = 1;
+          return;
+        }
+        const src = ac.createMediaElementSource(el);
+        src.connect(ac.destination);
+        el.__cdasSink = { ac, src };
+      } catch (e) {
+        try { if (ac) ac.close(); } catch (e2) {}
+        el.__cdasSinkFail = 1;
+      }
+    };
+    if (m) {
+      await silent(v);
+      if (!window.__cdasSinkWatch) {
+        window.__cdasSinkWatch = true;
+        const scan = () => { for (const x of document.querySelectorAll('video')) silent(x); };
+        // 平台换节时可能重建 video，或页面里还有别的播放器：出现即接管
+        document.addEventListener('play', (e) => {
+          const t = e.target;
+          if (t && t.tagName === 'VIDEO') silent(t);
+        }, true);
+        try { new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) {}
+        scan();
+      }
+    }
+    const sink = v.__cdasSink;
+    if (sink && sink.ac && sink.ac.state === 'suspended') { try { await sink.ac.resume(); } catch (e) {} }
+
     try { v.muted = !!m; } catch (e) {}
     try { v.volume = 0; } catch (e) {}
     if (p > 1) { try { v.currentTime = p; } catch (e) {} }
     try { v.play().catch(() => {}); } catch (e) {}
-    return { ok: true, t: v.currentTime, d: v.duration, paused: v.paused };
+    return { ok: true, t: v.currentTime, d: v.duration, paused: v.paused, sink: !!sink };
   }, { p: pos, m: muted }).catch(() => ({ ok: false }));
 }
 
