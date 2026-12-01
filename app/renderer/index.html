@@ -56,6 +56,32 @@
             <p id="empty-text">还没有画面</p>
             <button class="btn-sm primary" id="empty-action" type="button">添加账号</button>
           </div>
+          <!-- 全部学完：不再显示定格的旧网站画面，换成开心的小兔子 -->
+          <div class="stage-done" id="stage-done" hidden>
+            <svg class="done-rabbit" viewBox="0 0 120 120" aria-hidden="true">
+              <ellipse cx="60" cy="108" rx="30" ry="5" fill="#f9a8d4" opacity=".35"/>
+              <g class="done-ear done-ear-l">
+                <path d="M43 44 C37 28 38 14 45 12 C51 10 54 24 55 40 Z" fill="#fffdfa" stroke="#a63d6b" stroke-width="1.6" stroke-linejoin="round"/>
+                <path d="M45 40 C41 27 42 18 45.5 17 C49 16 50.5 26 51.5 39 Z" fill="#f9a8d4"/>
+              </g>
+              <g class="done-ear done-ear-r">
+                <path d="M77 44 C83 28 82 14 75 12 C69 10 66 24 65 40 Z" fill="#fffdfa" stroke="#a63d6b" stroke-width="1.6" stroke-linejoin="round"/>
+                <path d="M75 40 C79 27 78 18 74.5 17 C71 16 69.5 26 68.5 39 Z" fill="#f9a8d4"/>
+              </g>
+              <ellipse cx="60" cy="70" rx="26" ry="23" fill="#fffdfa" stroke="#a63d6b" stroke-width="1.6"/>
+              <ellipse cx="48" cy="82" rx="6" ry="4" fill="#f9a8d4" opacity=".55"/>
+              <ellipse cx="72" cy="82" rx="6" ry="4" fill="#f9a8d4" opacity=".55"/>
+              <path d="M50 66 q5 -6 10 0" stroke="#4a2b3a" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+              <path d="M60 66 q5 -6 10 0" stroke="#4a2b3a" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+              <path d="M56 75 q4 4 8 0" stroke="#a63d6b" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+              <g class="done-spark" fill="#f47abd">
+                <circle cx="26" cy="46" r="2.2"/><circle cx="94" cy="40" r="1.8"/><circle cx="92" cy="76" r="2.4"/><circle cx="28" cy="84" r="1.6"/>
+              </g>
+            </svg>
+            <p class="done-title" id="done-title">全部完成</p>
+            <p class="done-sub" id="done-sub">这门账号的课程都学完了，去看看平台记录</p>
+            <button class="btn-sm primary" id="done-action" type="button">查看学习记录</button>
+          </div>
         </div>
       </div>
       <div class="preview-foot">
@@ -140,7 +166,7 @@
         <div class="pop-row"><label for="style-opacity">透明</label><input id="style-opacity" type="range" min="30" max="100" step="5" value="100"><output id="style-opacity-val">100%</output></div>
       </div>
       <div class="about-card" id="about-card">
-        <div class="about-brand">小兔助手 <span id="about-version">v0.4.5</span></div>
+        <div class="about-brand">小兔助手 <span id="about-version">v0.4.6</span></div>
         <p class="about-line">如果这个项目帮到了你，欢迎请我喝一杯奶茶。打赏完全自愿，不影响任何功能。</p>
         <p class="about-line">该软件完全免费，若付费使用，立即退款投诉。</p>
         <p class="about-line">如有反馈或其他项目需求，欢迎咨询邮箱：<span class="about-mail">2703966790@qq.com</span></p>
@@ -241,18 +267,18 @@
   </form>
 </aside>
 
-<!-- 学习记录：数据来自平台 /user/study_record.json，主进程实时抓取 -->
+<!-- 学习记录：数据来自平台 /user/study_record.json；运行中由引擎实时推送，不另开浏览器 -->
 <div class="settings-layer" id="records-layer" hidden>
   <div class="settings-scrim" id="records-scrim"></div>
   <div class="settings records" id="records-pop" role="dialog" aria-modal="true" aria-labelledby="records-title">
     <div class="settings-head">
       <div class="records-heading">
         <h3 id="records-title">学习记录</h3>
-        <div class="drawer-sub">实时抓取自平台「学习记录」，不是本地统计</div>
+        <div class="drawer-sub">以平台「学习记录」为准，运行中随引擎实时更新</div>
       </div>
       <div class="records-head-actions">
         <span class="records-stamp" id="records-stamp"></span>
-        <button class="btn-sm" id="records-refresh-all" type="button" title="重新抓取所有账号">全部刷新</button>
+        <button class="btn-sm" id="records-refresh-all" type="button" title="重新读取这个域名下所有账号">刷新本站</button>
         <button class="icon-btn" id="records-close" type="button" aria-label="关闭">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
@@ -260,26 +286,24 @@
     </div>
     <div class="records-body">
       <aside class="records-side">
-        <div class="records-side-title">账号</div>
-        <div id="records-accounts"></div>
+        <div class="records-side-title">域名</div>
+        <div id="records-domains"></div>
       </aside>
       <section class="records-main">
         <div class="records-toolbar">
           <div class="records-who">
-            <div class="records-who-name" id="records-who">学习记录</div>
-            <div class="records-who-sub" id="records-who-sub">选一个账号查看平台真实进度</div>
+            <div class="records-who-name" id="records-domain">—</div>
+            <div class="records-who-sub" id="records-domain-sub"></div>
           </div>
-          <span class="spacer"></span>
-          <button class="btn-sm primary" id="records-refresh" type="button">刷新记录</button>
         </div>
-        <div class="records-sum" id="records-sum"></div>
         <div class="records-list" id="records-list"></div>
       </section>
     </div>
   </div>
 </div>
 
-<div class="expand" id="expand-view" hidden>  <button class="icon-btn expand-close" id="expand-close" type="button" aria-label="退出放大">
+<div class="expand" id="expand-view" hidden>
+  <button class="icon-btn expand-close" id="expand-close" type="button" aria-label="退出放大">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
   </button>
   <canvas id="expand-frame" width="1280" height="800" aria-label="平台窗口大图"></canvas>
@@ -308,6 +332,7 @@
   let frames = {};
   let files = {};
   let windowsVisible = {};
+  const doneAt = {};        // runKey -> 完成时间：完成后预览区改显示开心的小兔子
   let toggleHintUntil = 0;   // 窗口操作失败时，别被每秒的 tick 立刻覆盖掉提示
   let selected = null;
   let editing = null;
@@ -696,6 +721,7 @@
       lastPainted = null;
       $('stage').classList.remove('has-media');
       $('stage-empty').hidden = false;
+      $('stage-done').hidden = true;
       $('empty-text').textContent = '还没有画面';
       $('empty-action').hidden = !platforms.length;
       $('empty-action').textContent = '添加账号';
@@ -708,10 +734,13 @@
     const { platform, acc } = hit;
     $('preview-title').textContent = platform.label + (acc.remark || acc.username ? ' · ' + accountLabel(acc) : '');
     try { $('preview-host').textContent = new URL(platform.origin).hostname; } catch (e) { $('preview-host').textContent = platform.origin; }
-    const img = bestImage(acc.runKey);
-    const chipInfo = previewChip(acc, !!img);
+    const running0 = ACTIVE.includes(phaseOf(acc.runKey));
+    const doneHit = !!doneAt[acc.runKey] && !running0;
+    const img = doneHit ? null : bestImage(acc.runKey);
+    const chipInfo = doneHit ? ['全部完成', 'ok'] : previewChip(acc, !!img);
     $('preview-chip').textContent = chipInfo[0];
     $('preview-chip').dataset.tone = chipInfo[1];
+    $('stage-done').hidden = !doneHit;
     if (img) {
       scheduleFrame(img);
       $('frame').hidden = false;
@@ -723,9 +752,17 @@
       $('frame').hidden = true;
       lastPainted = null;
       $('stage').classList.remove('has-media');
-      $('stage-empty').hidden = false;
       $('preview-time').textContent = '';
       $('expand').disabled = true;
+      if (doneHit) {
+        // 不再留着定格的旧网页：换成开心的小兔子
+        $('stage-empty').hidden = true;
+        $('done-sub').textContent = accountLabel(acc) + ' 的课程都学完了，可以点开记录核对一下';
+        $('preview-hint').hidden = true;
+        toggle.hidden = true;
+        return;
+      }
+      $('stage-empty').hidden = false;
       const p = phaseOf(acc.runKey);
       let text = '还没有画面';
       let action = acc.hasPassword ? '开始刷课' : '配置账号';
@@ -1269,12 +1306,17 @@
   $('site-host').addEventListener('keydown', (e) => { if (e.key === 'Enter') siteSubmit(); });
   $('site-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') siteSubmit(); });
 
-  // —— 学习记录（平台真实数据，抓 /user/study_record.json） ——
+  // —— 学习记录（以平台「学习记录」为准；运行中由引擎实时推送） ——
+  // 数据来源只有两个：
+  //   1) 引擎运行中：它本来就在读学习记录，顺手把课程快照写到 live-*.json，主进程合并后推过来；
+  //   2) 账号没在跑：主进程才按需开一次浏览器读（已全部学完的不会重复读）。
+  // 界面不自己算学时百分比：平台怎么显示就怎么显示，避免 99.x% 这种看着吓人的数字。
   const recView = {
-    accounts: [], sel: null,
-    data: {}, at: {}, err: {}, loading: {}, progress: {},
+    domains: [], accounts: [], selDomain: null,
+    data: {}, at: {}, err: {}, loading: {}, progress: {}, live: {},
     open: new Set(),
   };
+  let recDelete = '';        // 待确认删除的域名（二次点击才真删）
   const recordsOpen = () => !$('records-layer').hidden;
 
   function fmtDur(sec) {
@@ -1302,26 +1344,31 @@
     if (r === 'need-login') return '登录已失效：把该账号运行一次完成自动登录，再回来看记录';
     if (r === 'credentials') return '账号或密码不正确，无法读取学习记录';
     if (r === 'busy') return '账号正在运行（浏览器被占用），结束后会自动刷新';
-    if (r === 'timeout') return '抓取超时（平台响应太慢），稍后点「刷新记录」再试';
+    if (r === 'timeout') return '读取超时（平台响应太慢），稍后点「刷新」再试';
     if (r === 'no-courses') return '平台上没有读到课程';
     if (r === 'launch-failed') return '浏览器启动失败，稍后再试';
-    if (/^exit-/.test(r)) return '抓取进程异常退出（多半是登录态刚失效），点「刷新记录」再试一次';
-    return String((e && e.message) || '抓取失败，稍后再试').slice(0, 120);
+    if (/^exit-/.test(r)) return '读取进程异常退出（多半是登录态刚失效），点「刷新」再试一次';
+    return String((e && e.message) || '读取失败，稍后再试').slice(0, 120);
   }
   function recAccByRun(runKey) { return recView.accounts.find((a) => a.runKey === runKey) || null; }
+  function recDomain(key) { return recView.domains.find((d) => d.key === key) || null; }
+  function recAccountsOf(key) { return recView.accounts.filter((a) => a.platform === key); }
+  function recSummaryOf(a) {
+    const d = recView.data[a.runKey];
+    return (d && d.summary) || a.summary || null;
+  }
 
   async function syncRecordsMeta() {
     const r = await window.cdas.recordsAccounts().catch(() => null);
     if (!r || !r.ok) return;
-    const list = r.accounts || [];
-    recView.accounts = list;
-    for (const a of list) {
-      if (a.at) recView.at[a.runKey] = a.at;
+    recView.domains = r.domains || [];
+    recView.accounts = r.accounts || [];
+    for (const a of recView.accounts) {
+      if (a.at && a.at > (recView.at[a.runKey] || 0) && !recView.data[a.runKey]) recView.at[a.runKey] = a.at;
     }
-    if (!recView.sel || !list.some((a) => a.runKey === recView.sel)) {
-      recView.sel = (selected && list.some((a) => a.runKey === selected))
-        ? selected
-        : (list[0] && list[0].runKey) || null;
+    if (!recView.selDomain || !recView.domains.some((d) => d.key === recView.selDomain)) {
+      const cur = recView.accounts.find((a) => a.runKey === selected);
+      recView.selDomain = (cur && cur.platform) || (recView.domains[0] && recView.domains[0].key) || null;
     }
     if (recordsOpen()) renderRecords();
   }
@@ -1342,233 +1389,255 @@
     recView.loading[runKey] = !!r.loading;
     if (r.queued) {
       recView.err[runKey] = r.reason === 'running'
-        ? '账号正在运行（浏览器被占用），结束后会自动刷新'
-        : '已排队：同时最多刷新 2 个账号，轮到会自动抓取';
+        ? '账号正在运行，引擎会实时推送进度'
+        : '已排队：同时最多读 2 个账号，轮到会自动开始';
     }
     if (recordsOpen()) renderRecords();
   }
 
-  function recordsAccountRow(a) {
-    const btn = el('button', 'records-account');
-    btn.type = 'button';
-    btn.dataset.run = a.runKey;
-    if (a.runKey === recView.sel) btn.setAttribute('aria-current', 'true');
-    const top = el('div', 'records-account-top');
-    top.appendChild(el('span', 'records-account-name', a.remark || a.username || '账号'));
-    const sum = (recView.data[a.runKey] || {}).summary || a.summary;
-    if (sum) {
-      const p = el('span', 'records-account-pct', fmtPct(sum.percent));
-      const full = sum.nodes && sum.doneNodes === sum.nodes;
-      p.dataset.full = full ? '1' : '0';
-      if (full) p.style.color = 'var(--sky-ink)';
+  // 切到某个域名：只给"还没有数据"的账号拉一次，已有数据（含已学完）不再打扰平台
+  function ensureDomainData(force) {
+    for (const a of recAccountsOf(recView.selDomain)) {
+      if (recView.loading[a.runKey]) continue;
+      if (!force && recView.data[a.runKey]) continue;
+      loadRecords(a.runKey, !!force);
+    }
+  }
+
+  function removeDomain(d) {
+    if (recDelete !== d.key) {
+      recDelete = d.key;
+      renderRecords();
+      setTimeout(() => {
+        if (recDelete === d.key) { recDelete = ''; if (recordsOpen()) renderRecords(); }
+      }, 5000);
+      return;
+    }
+    recDelete = '';
+    window.cdas.siteRemove({ key: d.key, force: true }).then(async (r) => {
+      if (!r || !r.ok) {
+        recView.err[d.key] = (r && r.error) || '删除失败';
+        renderRecords();
+        return;
+      }
+      recView.selDomain = null;
+      await syncRecordsMeta();
+      refresh();          // 主界面的平台卡片也要跟着刷掉
+    }).catch(() => {});
+  }
+
+  function recordsDomainRow(d) {
+    const row = el('div', 'records-domain');
+    row.tabIndex = 0;
+    row.setAttribute('role', 'button');
+    row.dataset.key = d.key;
+    if (d.key === recView.selDomain) row.setAttribute('aria-current', 'true');
+
+    const accs = recAccountsOf(d.key);
+    let full = 0, total = 0, known = 0;
+    for (const a of accs) {
+      const s = recSummaryOf(a);
+      if (!s || !s.courses) continue;
+      known += 1;
+      full += Number(s.fullCourses) || 0;
+      total += Number(s.courses) || 0;
+    }
+    const top = el('div', 'records-domain-top');
+    top.appendChild(el('span', 'records-domain-name', d.label));
+    if (known && total) {
+      const all = full >= total;
+      const p = el('span', 'records-domain-pct', all ? '全部已满' : full + '/' + total + ' 门已满');
+      if (all) p.style.color = 'var(--sky-ink)';
       top.appendChild(p);
     }
-    btn.appendChild(top);
-    const sub = el('div', 'records-account-sub');
-    sub.appendChild(el('span', null, a.platformLabel || a.platform));
-    if (sum) {
-      sub.appendChild(el('span', 'dot'));
-      sub.appendChild(el('span', null, sum.doneNodes + '/' + sum.nodes + ' 节'));
-    } else if (a.state && a.state.loading) {
-      sub.appendChild(el('span', 'dot'));
-      sub.appendChild(el('span', null, '抓取中'));
-    }
-    if (a.active) {
-      sub.appendChild(el('span', 'dot'));
-      const t = el('span', null, '运行中');
+    row.appendChild(top);
+
+    const sub = el('div', 'records-domain-sub');
+    sub.appendChild(el('span', 'records-domain-host', d.host || ''));
+    const running = accs.filter((a) => a.active).length;
+    const meta = el('div', 'records-domain-meta');
+    meta.appendChild(el('span', null, accs.length + ' 个账号'));
+    if (running) {
+      const t = el('span', null, ' · ' + running + ' 运行中');
       t.style.color = 'var(--sky-ink)';
-      sub.appendChild(t);
+      meta.appendChild(t);
     }
-    btn.appendChild(sub);
-    btn.addEventListener('click', () => {
-      recView.sel = a.runKey;
+    sub.appendChild(meta);
+    row.appendChild(sub);
+
+    if (d.removable) {
+      const del = el('button', 'records-domain-del', recDelete === d.key ? '确认删除？' : '删除');
+      del.type = 'button';
+      del.title = '删除这个域名和它下面的账号';
+      if (recDelete === d.key) del.dataset.armed = '1';
+      del.addEventListener('click', (e) => { e.stopPropagation(); removeDomain(d); });
+      row.appendChild(del);
+    }
+    const pick = () => {
+      if (recView.selDomain === d.key) return;
+      recView.selDomain = d.key;
       renderRecords();
-      loadRecords(a.runKey, false);
-    });
-    return btn;
-  }
-
-  function recordsKpi(label, value, unit, sub) {
-    const box = el('div', 'records-kpi');
-    box.appendChild(el('div', 'records-kpi-label', label));
-    const v = el('div', 'records-kpi-value', value);
-    if (unit) v.appendChild(el('small', null, unit));
-    box.appendChild(v);
-    if (sub) box.appendChild(el('div', 'records-kpi-sub', sub));
-    return box;
-  }
-
-  function recNodeRow(n) {
-    const row = el('div', 'rec-node');
-    const chip = el('span', 'rec-node-chip', n.state === 'done' ? '已学' : n.state === 'partial' ? '未学完' : '未学');
-    chip.dataset.state = n.state || 'unlearned';
-    row.appendChild(chip);
-    const name = el('span', 'rec-node-name', n.name || n.nodeId);
-    name.title = n.name || '';
-    row.appendChild(name);
-    const t = el('span', 'rec-node-time', fmt(Math.min(n.studiedSeconds || 0, n.videoSeconds || n.studiedSeconds || 0)) + ' / ' + fmt(n.videoSeconds || 0));
-    row.appendChild(t);
+      ensureDomainData(false);
+    };
+    row.addEventListener('click', pick);
+    row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
     return row;
   }
 
+  // 课程卡只呈现平台自己的「学习进度」，不再拿逐节记录去和平台对口径
   function recCourseCard(c) {
     const card = el('article', 'rec-course');
-    const opened = recView.open.has(c.courseId);
-    card.dataset.open = opened ? '1' : '0';
+    const bad = c.ok === false;
+    const pct = Number(c.cardProgress);
+    const full = !bad && pct >= 100;
+
     const head = el('div', 'rec-course-head');
-    head.tabIndex = 0;
-    head.setAttribute('role', 'button');
-    head.setAttribute('aria-expanded', opened ? 'true' : 'false');
     head.appendChild(el('span', 'rec-course-name', c.title || ('课程 ' + c.courseId)));
-    if (c.ok && c.complete) {
-      const ok = el('span', 'chip sm', '已学完');
-      ok.dataset.tone = 'ok';
-      head.appendChild(ok);
-    } else if (c.ok && c.total) {
-      const left = el('span', 'chip sm', '差 ' + Math.max(0, c.total - c.done) + ' 节');
-      left.dataset.tone = 'warn';
-      head.appendChild(left);
-    }
-    head.appendChild(el('span', 'rec-course-pct', c.ok ? fmtPct(c.percent) : '--'));
-    const toggle = el('button', 'rec-course-toggle');
-    toggle.type = 'button';
-    toggle.setAttribute('aria-label', opened ? '收起节点' : '展开节点');
-    toggle.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
-    head.appendChild(toggle);
-    const flip = () => {
-      if (recView.open.has(c.courseId)) recView.open.delete(c.courseId);
-      else recView.open.add(c.courseId);
-      renderRecords();
-    };
-    head.addEventListener('click', flip);
-    head.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } });
+    const chip = el('span', 'chip sm', bad ? '读取失败' : full ? '已学完' : '进行中');
+    chip.dataset.tone = bad ? 'danger' : full ? 'ok' : 'warn';
+    head.appendChild(chip);
+    head.appendChild(el('span', 'rec-course-pct', bad ? '--' : fmtPct(pct)));
     card.appendChild(head);
 
     const bar = el('div', 'rec-bar');
     const fill = el('i');
-    fill.style.width = Math.max(0, Math.min(100, Number(c.ok ? c.percent : 0))) + '%';
-    if (c.ok && c.complete) fill.dataset.done = '1';
+    fill.style.width = Math.max(0, Math.min(100, bad ? 0 : pct)) + '%';
+    if (full) fill.dataset.done = '1';
     bar.appendChild(fill);
     card.appendChild(bar);
 
-    const meta = el('div', 'rec-course-meta');
-    if (!c.ok) {
-      meta.appendChild(el('span', null, '读数失败：' + (c.error || '稍后重试')));
-    } else {
-      const m1 = el('span'); m1.innerHTML = '记录：<b>' + c.done + '</b>/' + c.total + ' 节已学'; meta.appendChild(m1);
-      meta.appendChild(el('span', null, '平台显示 ' + fmtPct(c.cardProgress)));
-      meta.appendChild(el('span', null, '学时覆盖 ' + fmtPct(c.timePercent)));
-      if (c.remaining > 0) meta.appendChild(el('span', null, '还差 ' + fmtDur(c.remaining)));
-    }
-    card.appendChild(meta);
-
-    if (opened && c.nodes && c.nodes.length) {
-      const box = el('div', 'rec-nodes');
-      for (const n of c.nodes) box.appendChild(recNodeRow(n));
-      card.appendChild(box);
+    if (bad) {
+      const meta = el('div', 'rec-course-meta');
+      meta.appendChild(el('span', null, c.error || '这门课没读到进度，稍后点「刷新」'));
+      card.appendChild(meta);
     }
     return card;
   }
 
+  function recAccountBlock(a) {
+    const box = el('section', 'rec-acc');
+    const head = el('div', 'rec-acc-head');
+    const name = el('div', 'rec-acc-name', a.remark || a.username || '账号');
+    if (a.remark && a.username) name.appendChild(el('span', 'rec-acc-user', a.username));
+    head.appendChild(name);
+
+    const data = recView.data[a.runKey];
+    const sum = recSummaryOf(a);
+    if (sum) {
+      const chip = el('span', 'chip sm', sum.complete ? '已学完' : '进行中');
+      chip.dataset.tone = sum.complete ? 'ok' : 'warn';
+      head.appendChild(chip);
+    }
+    if (a.active) {
+      const c = el('span', 'chip sm', data && data.live ? '实时' : '运行中');
+      c.dataset.tone = 'ok';
+      head.appendChild(c);
+    }
+    head.appendChild(el('span', 'spacer'));
+    const at = recView.at[a.runKey] || 0;
+    if (at) head.appendChild(el('span', 'rec-acc-time', (data && data.live ? '实时 · ' : '') + fmtClock(at)));
+    const btn = el('button', 'btn-sm', '刷新');
+    btn.type = 'button';
+    btn.disabled = !!recView.loading[a.runKey];
+    btn.addEventListener('click', () => loadRecords(a.runKey, true));
+    head.appendChild(btn);
+    box.appendChild(head);
+
+    const meta = el('div', 'rec-acc-meta');
+    if (sum) {
+      meta.appendChild(el('span', null, '共 ' + sum.courses + ' 门课程'));
+      meta.appendChild(el('span', 'dot'));
+      meta.appendChild(el('span', null, sum.complete ? '全部 100%' : (sum.fullCourses || 0) + ' 门已满'));
+      if (sum.complete) {
+        meta.appendChild(el('span', 'dot'));
+        meta.appendChild(el('span', null, '已学完，不用再读取'));
+      }
+    } else if (a.active) {
+      meta.appendChild(el('span', null, '正在运行，引擎读出进度后会自动显示'));
+    } else {
+      meta.appendChild(el('span', null, '还没有数据，点「刷新」读一次'));
+    }
+    box.appendChild(meta);
+
+    const loading = !!recView.loading[a.runKey];
+    const prog = recView.progress[a.runKey];
+    const err = recView.err[a.runKey];
+    if (err) {
+      const hint = el('div', 'records-hint', err);
+      hint.dataset.tone = /登录|密码/.test(err) ? 'danger' : 'warn';
+      box.appendChild(hint);
+    }
+    if (loading) {
+      const hint = el('div', 'records-hint');
+      hint.innerHTML = '<span class="records-spin"></span>' +
+        (prog && prog.total ? '正在读取 ' + (prog.i || 1) + '/' + prog.total + ' · ' + (prog.text || '') : '正在连接平台读取学习记录…');
+      box.appendChild(hint);
+    }
+    if (data && data.courses && data.courses.length) {
+      for (const c of data.courses) box.appendChild(recCourseCard(c));
+    }
+    return box;
+  }
+
   function renderRecords() {
     if (!recordsOpen()) return;
-    // 左侧账号
-    const side = $('records-accounts');
-    side.textContent = '';
-    if (!recView.accounts.length) {
-      side.appendChild(el('div', 'records-empty', '还没有账号'));
+    const domainsBox = $('records-domains');
+    domainsBox.textContent = '';
+    if (!recView.domains.length) {
+      domainsBox.appendChild(el('div', 'records-empty', '还没有账号'));
     } else {
-      for (const a of recView.accounts) side.appendChild(recordsAccountRow(a));
+      for (const d of recView.domains) domainsBox.appendChild(recordsDomainRow(d));
     }
 
-    const acc = recAccByRun(recView.sel);
-    const data = recView.sel ? recView.data[recView.sel] : null;
-    const sumBox = $('records-sum');
     const listBox = $('records-list');
-    sumBox.textContent = '';
     listBox.textContent = '';
-
-    $('records-refresh').disabled = !recView.sel || !!recView.loading[recView.sel];
-    if (!acc) {
-      $('records-who').textContent = '学习记录';
-      $('records-who-sub').textContent = '先添加一个账号';
+    const d = recDomain(recView.selDomain);
+    const accs = d ? recAccountsOf(d.key) : [];
+    if (!d) {
+      $('records-domain').textContent = '学习记录';
+      $('records-domain-sub').textContent = '先在左侧选择域名';
       $('records-stamp').textContent = '';
       listBox.appendChild(el('div', 'records-empty', '添加账号并运行一次后，这里会显示平台上的真实进度'));
       return;
     }
 
-    $('records-who').textContent = (acc.remark || acc.username || '账号') + (acc.remark ? '（' + acc.username + '）' : '');
-    $('records-who-sub').textContent = (acc.platformLabel || acc.platform) + (acc.active ? ' · 正在运行，结束后自动更新' : '');
-    const at = recView.at[recView.sel] || 0;
-    $('records-stamp').textContent = at ? '更新于 ' + fmtClock(at) : '';
+    $('records-domain').textContent = d.label;
+    const running = accs.filter((a) => a.active).length;
+    const doneCount = accs.filter((a) => { const s = recSummaryOf(a); return s && s.complete; }).length;
+    $('records-domain-sub').textContent = (d.host || '') + ' · ' + accs.length + ' 个账号' +
+      (doneCount ? ' · ' + doneCount + ' 个已学完' : '') + (running ? ' · ' + running + ' 个运行中' : '');
+    const stamps = accs.map((a) => recView.at[a.runKey] || 0).filter(Boolean);
+    $('records-stamp').textContent = stamps.length ? '更新于 ' + fmtClock(Math.max.apply(null, stamps)) : '';
 
-    const loading = !!recView.loading[recView.sel];
-    const prog = recView.progress[recView.sel];
-    const err = recView.err[recView.sel];
-
-    if (err) {
-      const hint = el('div', 'records-hint', err);
-      hint.dataset.tone = /登录|密码/.test(err) ? 'danger' : 'warn';
-      listBox.appendChild(hint);
+    if (!accs.length) {
+      listBox.appendChild(el('div', 'records-empty', '这个域名下还没有账号'));
+      return;
     }
-    if (loading && (!data || !data.courses || !data.courses.length)) {
-      const hint = el('div', 'records-hint');
-      hint.innerHTML = '<span class="records-spin"></span>' +
-        (prog && prog.total ? '正在抓取 ' + (prog.i || 1) + '/' + prog.total + ' · ' + (prog.text || '') : '正在连接平台读取学习记录…');
-      listBox.appendChild(hint);
-    }
-
-    if (data && data.summary) {
-      const s = data.summary;
-      sumBox.appendChild(recordsKpi('节点完成度', fmtPct(s.percent), '', '已学 ' + s.doneNodes + ' / ' + s.nodes + ' 节'));
-      sumBox.appendChild(recordsKpi('课程', String(s.completeCourses || 0), ' / ' + s.courses + ' 门', '按节点全部已学计'));
-      sumBox.appendChild(recordsKpi('学时覆盖', fmtPct(s.timePercent), '', '已计时长 / 视频总时长'));
-      sumBox.appendChild(recordsKpi('剩余', fmtDur(s.remaining), '', s.remaining ? '按未学节点估算' : '没有待学内容'));
-    } else if (acc.summary) {
-      const s = acc.summary;
-      sumBox.appendChild(recordsKpi('节点完成度', fmtPct(s.percent), '', '已学 ' + s.doneNodes + ' / ' + s.nodes + ' 节'));
-      sumBox.appendChild(recordsKpi('课程', String(s.completeCourses || 0), ' / ' + s.courses + ' 门', '上次抓取的结果'));
-      sumBox.appendChild(recordsKpi('学时覆盖', fmtPct(s.timePercent), '', '已计时长 / 视频总时长'));
-      sumBox.appendChild(recordsKpi('剩余', fmtDur(s.remaining), '', s.remaining ? '按未学节点估算' : '没有待学内容'));
-    }
-
-    if (data && data.courses && data.courses.length) {
-      if (loading) {
-        const hint = el('div', 'records-hint');
-        hint.innerHTML = '<span class="records-spin"></span>' +
-          (prog && prog.total ? '正在更新 ' + (prog.i || 1) + '/' + prog.total + ' · ' + (prog.text || '') : '正在更新…') +
-          '（下面显示的是上一次抓取的结果）';
-        listBox.appendChild(hint);
-      }
-      for (const c of data.courses) listBox.appendChild(recCourseCard(c));
-    } else if (!loading && !err) {
-      listBox.appendChild(el('div', 'records-empty', '点「刷新记录」从平台抓一次'));
-    }
+    for (const a of accs) listBox.appendChild(recAccountBlock(a));
   }
 
   function openRecords() {
     $('records-layer').hidden = false;
     $('records-open').setAttribute('aria-expanded', 'true');
-    if (selected && recView.sel !== selected) {
-      recView.sel = selected;
-      recView.data[selected] = recView.data[selected] || null;
-    }
+    const cur = recView.accounts.find((a) => a.runKey === selected);
+    if (cur) recView.selDomain = cur.platform;
     renderRecords();
-    syncRecordsMeta().then(() => { if (recView.sel) loadRecords(recView.sel, false); });
+    syncRecordsMeta().then(() => { ensureDomainData(false); });
     $('records-close').focus();
   }
   function closeRecords() {
     $('records-layer').hidden = true;
     $('records-open').setAttribute('aria-expanded', 'false');
+    recDelete = '';
     $('records-open').focus();
   }
 
   $('records-open').addEventListener('click', () => { if (recordsOpen()) closeRecords(); else openRecords(); });
   $('records-close').addEventListener('click', closeRecords);
   $('records-scrim').addEventListener('click', closeRecords);
-  $('records-refresh').addEventListener('click', () => { if (recView.sel) loadRecords(recView.sel, true); });
+  $('done-action').addEventListener('click', () => openRecords());
   $('records-refresh-all').addEventListener('click', async () => {
-    await window.cdas.recordsRefreshAll().catch(() => null);
+    await window.cdas.recordsRefreshAll({ platform: recView.selDomain }).catch(() => null);
     setTimeout(() => syncRecordsMeta(), 400);
   });
 
@@ -1578,6 +1647,7 @@
     recView.at[u.runKey] = u.at || Date.now();
     recView.loading[u.runKey] = false;
     recView.err[u.runKey] = '';
+    recView.live[u.runKey] = !!u.live;
     const hit = recAccByRun(u.runKey);
     if (hit && u.data && u.data.summary) { hit.summary = u.data.summary; hit.at = recView.at[u.runKey]; }
     if (recordsOpen()) renderRecords();
@@ -1596,14 +1666,9 @@
     if (recordsOpen()) renderRecords();
   });
 
-  // 面板开着时：定时同步账号状态；空闲账号 5 分钟自动重抓一次（运行中的等引擎退出由主进程补抓）
-  setInterval(async () => {
-    if (!recordsOpen()) return;
-    await syncRecordsMeta();
-    const acc = recAccByRun(recView.sel);
-    if (!acc || acc.active || recView.loading[recView.sel]) return;
-    if (Date.now() - (recView.at[recView.sel] || 0) > 10 * 60000) loadRecords(recView.sel, false);
-  }, 20000);
+  // 面板开着时只同步账号/运行状态（很轻），不主动去平台重读——避免频繁请求被限流。
+  // 进度实时更新靠引擎推送；已学完的账号一次都不会再读。
+  setInterval(() => { if (recordsOpen()) syncRecordsMeta(); }, 20000);
 
   // —— 设置面板 ——
   function setPop(open) {
@@ -1630,6 +1695,7 @@
   // —— 主进程事件 ——
   window.cdas.onPhase((p) => {
     phases[p.key] = p.phase;
+    if (ACTIVE.includes(p.phase)) delete doneAt[p.key];
     const hit = accountByRun(p.key);
     if (hit) hit.acc.phase = p.phase;
     renderPlatforms();
@@ -1637,6 +1703,10 @@
   });
   window.cdas.onStatus((p) => {
     statuses[p.key] = p.data;
+    if (p.data && (p.data.state === 'done' || (p.data.state === 'idle' && p.data.allDone))) {
+      // 完成后不再显示最后一帧网页截图（那是停住的旧画面）
+      if (!doneAt[p.key]) { doneAt[p.key] = Date.now(); delete frames[p.key]; delete files[p.key]; }
+    }
     // 只重绘发生变化的账号行，避免每个账号每 5 秒都全量遍历 DOM
     updateAccountDom(p.key);
     updatePlatformDom();

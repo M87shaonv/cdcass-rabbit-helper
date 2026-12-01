@@ -103,10 +103,20 @@ if (hidden && cloak) {
   // 启动前就进入隐藏模式：窗口一出现（哪怕只有一帧）就会被守护进程钉到屏幕外
   cloak.hide().catch(() => {});
 }
-const ctx = await launchHeaded(profileDir(profileName), {
-  hidden,
-  browser: process.env.CDCAS_BROWSER || 'auto',
-});
+let ctx;
+try {
+  ctx = await launchHeaded(profileDir(profileName), {
+    hidden,
+    browser: process.env.CDCAS_BROWSER || 'auto',
+  });
+} catch (e) {
+  // 浏览器起不来（profile 被占用 / Chrome 被卸载 / 参数异常）：必须留下可读的日志，
+  // 否则桌面端只看到一个退出码，用户完全不知道发生了什么
+  log('浏览器启动失败：' + (e && e.message || e));
+  writeStatus({ state: 'error', message: '浏览器启动失败：' + String(e && e.message || e).slice(0, 120) });
+  process.exitCode = 1;
+  throw Object.assign(new Error('浏览器启动失败'), { handled: true });
+}
 if (hidden) setCloak('hide');
 // 恢复会话快照（桌面端为 safeStorage 加密存储）
 const saved = await loadState(profileName);
@@ -161,6 +171,85 @@ page.on('request', (req) => {
 const writeStatus = (obj) => {
   try { fs.writeFileSync(statusFile, JSON.stringify(Object.assign({ updatedAt: new Date().toISOString(), profile: profileName }, obj), null, 2)); } catch (e) {}
 };
+
+// —— 学习记录实时快照 ——
+// 引擎本来就在按「学习记录」核对进度，这里把读到的课程记录顺手写到磁盘，
+// 主进程合并进「学习记录」面板。这样界面看到的是正在播放的这个浏览器里的真实数据，
+// 不用再为看记录另开一个浏览器（同账号双开会互相顶下线，也更容易触发风控）。
+const liveRecordsFile = statusFile.replace(/status-([^/\\]+)\.json$/, 'live-$1.json');
+const liveCourses = new Map();     // courseId -> 课程记录（和记录面板同一套字段）
+function snapshotCourse(course, rec) {
+  const nodes = rec.list.slice().sort((a, b) =>
+    (Number(a.chapterId) - Number(b.chapterId)) || (a.sort - b.sort) || String(a.nodeId).localeCompare(String(b.nodeId))
+  ).map((n) => ({
+    nodeId: n.nodeId,
+    name: n.name,
+    state: n.state,
+    stateText: n.stateText,
+    videoSeconds: n.videoSeconds,
+    studiedSeconds: Math.min(n.studiedSeconds, n.videoSeconds || n.studiedSeconds),
+    remaining: n.remaining,
+    progress: Math.round(n.progress * 1000) / 10,
+  }));
+  const sum = summarize(rec.list);
+  return {
+    courseId: String(course.courseId),
+    title: course.title,
+    cardProgress: course.progress,
+    ok: true,
+    total: sum.total,
+    done: sum.done,
+    partial: sum.partial,
+    unlearned: sum.unlearned,
+    remaining: sum.remaining,
+    totalSeconds: sum.totalSeconds,
+    percent: sum.total ? Math.round((sum.done / sum.total) * 1000) / 10 : 0,
+    complete: sum.total > 0 && sum.done === sum.total,
+    nodes,
+    at: new Date().toISOString(),
+  };
+}
+function publishLive() {
+  if (!liveCourses.size) return;
+  try {
+    const payload = {
+      ok: true,
+      live: true,
+      platform: site.key,
+      platformName: site.name,
+      origin: site.origin,
+      account: credUser,
+      fetchedAt: new Date().toISOString(),
+      courses: Array.from(liveCourses.values()),
+    };
+    fs.writeFileSync(liveRecordsFile, JSON.stringify(payload));
+  } catch (e) {}
+}
+// 单节达标后只改这一节，省得整门课重读一遍记录
+function patchLiveNode(courseId, item) {
+  const cur = liveCourses.get(String(courseId));
+  if (!cur || !item) return;
+  const i = cur.nodes.findIndex((n) => n.nodeId === String(item.nodeId));
+  if (i < 0) return;
+  cur.nodes[i] = {
+    nodeId: item.nodeId,
+    name: item.name || cur.nodes[i].name,
+    state: item.state,
+    stateText: item.stateText,
+    videoSeconds: item.videoSeconds,
+    studiedSeconds: Math.min(item.studiedSeconds, item.videoSeconds || item.studiedSeconds),
+    remaining: item.remaining,
+    progress: Math.round(item.progress * 1000) / 10,
+  };
+  const done = cur.nodes.filter((n) => n.state === 'done').length;
+  const remaining = cur.nodes.reduce((a, n) => a + (n.state === 'done' ? 0 : Math.max(0, n.remaining || 0)), 0);
+  cur.done = done;
+  cur.remaining = remaining;
+  cur.percent = cur.total ? Math.round((done / cur.total) * 1000) / 10 : 0;
+  cur.complete = cur.total > 0 && done === cur.total;
+  cur.at = new Date().toISOString();
+  publishLive();
+}
 
 // 会话快照：登录态在运行中也可能续期；每 5 分钟落一次，退出前再落一次，
 // 下次启动就不必再为"校验登录"多开一个 Chrome，更不会反复登录触发风控。
@@ -799,6 +888,7 @@ async function playNode(course, item, planInfo, ocr) {
     }
     if (fresh && fresh.done) {
       writeStatus({ state: 'node-done', course: statusCourse(course), node: { nodeTitle: target.name, index: planInfo.index, total: planInfo.total }, plan: planInfo });
+      patchLiveNode(course.courseId, fresh);
       return { ok: true, item: target };
     }
     if (timedOut) {
@@ -1059,6 +1149,9 @@ try {
     course.recordProgress = sum.total ? Math.round((sum.done / sum.total) * 100) : 0;
     log(`学习记录：${sum.done}/${sum.total} 已学 · 未学 ${sum.unlearned} · 未学完 ${sum.partial} · 还差 ${fmtLong(sum.remaining)}`);
     writeStatus({ state: 'course-record', course: statusCourse(course), record: sum });
+    // 实时快照：界面的「学习记录」直接用这份，不再另开浏览器
+    liveCourses.set(String(course.courseId), snapshotCourse(course, rec));
+    publishLive();
 
     if (!sum.total) { log('这门课没有视频记录，跳过'); continue; }
     let pending = items.filter((x) => !x.done && !x.locked);
@@ -1171,6 +1264,9 @@ try {
 } finally {
   try { await persistSession(true); } catch (e) {}
   try { if (live && live.stop) live.stop(); } catch (e) {}
-  if (cloak) cloak.stop();
-  await ctx.close().catch(() => {});
+  try { if (cloak) cloak.stop(); } catch (e) {}
+  // Chrome 偶尔关不干净（beforeunload / 弹窗 / 截图通道没收干净）：
+  // 最多等 5 秒就放手，否则界面会一直停在"运行中"，后面什么事都干不了
+  await Promise.race([ctx.close().catch(() => {}), sleep(5000)]);
+  setTimeout(() => process.exit(process.exitCode || 0), 1500).unref();
 }

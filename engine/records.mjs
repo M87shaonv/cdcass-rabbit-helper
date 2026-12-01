@@ -235,14 +235,8 @@ async function main() {
     await sleep(120);
   }
 
-  const totalNodes = items.reduce((a, c) => a + c.total, 0);
-  const doneNodes = items.reduce((a, c) => a + c.done, 0);
-  const remaining = items.reduce((a, c) => a + c.remaining, 0);
-  const totalSeconds = items.reduce((a, c) => a + (c.totalSeconds || 0), 0);
-  const learnedSeconds = items.reduce((a, c) => a + (c.learnedSeconds || 0), 0);
-  const completeCourses = items.filter((c) => c.ok && c.complete).length;
-  const percent = totalNodes ? Math.round((doneNodes / totalNodes) * 1000) / 10 : 0;
-  const timePercent = totalSeconds ? Math.min(100, Math.round((learnedSeconds / totalSeconds) * 1000) / 10) : percent;
+  // 汇总也只按平台卡片进度：界面以平台为准，不做二次计算
+  const fullCourses = items.filter((c) => c.ok && Number(c.cardProgress) >= 100).length;
   const payload = {
     ok: true,
     platform: site.key,
@@ -253,19 +247,12 @@ async function main() {
     elapsedMs: Date.now() - t0,
     summary: {
       courses: items.length,
-      completeCourses,
-      nodes: totalNodes,
-      doneNodes,
-      remaining,
-      totalSeconds,
-      learnedSeconds,
-      percent,
-      timePercent,
+      fullCourses,
+      complete: items.length > 0 && fullCourses === items.length,
     },
     courses: items,
   };
-  log('抓取完成：' + completeCourses + '/' + items.length + ' 门课已学完，节点 ' + doneNodes + '/' + totalNodes +
-    '，剩余 ' + Math.round(remaining / 60) + ' 分钟');
+  log('抓取完成：' + fullCourses + '/' + items.length + ' 门课平台显示 100%');
   await persistSession();
   out(payload);
   return 0;
@@ -281,4 +268,7 @@ try {
 } finally {
   await closeAll();
 }
-process.exit(code);
+// 不要立刻 process.exit：stdout 是管道，立刻退出会把还没刷出去的 @@records 丢掉，
+// 主进程就只能看到一个光秃秃的退出码。设 exitCode 让事件循环自己收尾，兜底再强杀。
+process.exitCode = code;
+setTimeout(() => process.exit(code), 3000).unref();

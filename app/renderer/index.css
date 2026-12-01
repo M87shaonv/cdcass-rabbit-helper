@@ -176,6 +176,27 @@ main {
 .stage-empty p { margin: 0; font-size: 16px; line-height: 1.6; font-weight: 600; color: var(--muted); }
 .stage-empty .btn-sm { height: 40px; padding: 0 22px; font-size: 13px; }
 @keyframes floaty { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+
+/* 全部完成：预览区换成开心的小兔子（不再显示定格的旧网页） */
+.stage-done {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  background: radial-gradient(60% 55% at 50% 42%, #fff7fb, rgba(255, 247, 251, .4) 70%, transparent);
+  animation: fadeIn .2s ease;
+}
+.stage-done .done-rabbit { width: 132px; height: 132px; animation: doneBob 3.4s ease-in-out infinite; }
+.stage-done .done-ear { transform-origin: 60px 44px; }
+.stage-done .done-ear-l { animation: doneEarL 2.6s ease-in-out infinite; }
+.stage-done .done-ear-r { animation: doneEarR 2.9s ease-in-out infinite; }
+.stage-done .done-spark { animation: doneSpark 2.2s ease-in-out infinite; }
+.stage-done .done-title { margin: 2px 0 0; font-size: 18px; font-weight: 800; color: var(--pink-deep); }
+.stage-done .done-sub { margin: 0 0 8px; font-size: 13px; color: var(--muted); text-align: center; max-width: 320px; }
+.stage-done .btn-sm { height: 38px; padding: 0 20px; }
+@keyframes doneBob { 0%, 100% { transform: translateY(0) rotate(-1deg); } 50% { transform: translateY(-7px) rotate(1deg); } }
+@keyframes doneEarL { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
+@keyframes doneEarR { 0%, 100% { transform: rotate(5deg); } 50% { transform: rotate(-5deg); } }
+@keyframes doneSpark { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+
 .preview-foot {
   height: 38px; flex: none;
   display: flex; align-items: center; gap: 10px;
@@ -647,46 +668,76 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(24
   background: #fffbfd;
   border-right: 1px solid var(--line-soft);
 }
+.records-main {
+  min-width: 0; min-height: 0;
+  display: grid; grid-template-rows: auto minmax(0, 1fr);
+  padding: 12px 16px 0;
+}
+.records-toolbar { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; }
+.records-who { min-width: 0; flex: 1; }
+.records-who-name {
+  font-size: 15px; font-weight: 700; color: var(--plum);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.records-who-sub {
+  font-size: 12px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .records-side-title {
   font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted);
   padding: 2px 10px 8px;
 }
-.records-account {
-  display: block; width: 100%; text-align: left;
-  border: 1px solid transparent; background: transparent;
-  border-radius: 14px; padding: 8px 10px; margin-bottom: 2px;
+.records-domain {
+  position: relative;
+  padding: 8px 10px; margin-bottom: 2px;
+  border: 1px solid transparent; border-radius: 14px;
+  cursor: pointer;
   transition: background .14s ease, border-color .14s ease;
 }
-.records-account:hover { background: var(--wash); }
-.records-account[aria-current="true"] {
-  background: var(--surface); border-color: var(--line);
-  box-shadow: var(--shadow-soft);
+.records-domain:hover { background: var(--wash); }
+.records-domain[aria-current="true"] {
+  background: var(--surface); border-color: var(--line); box-shadow: var(--shadow-soft);
 }
-.records-account-top { display: flex; align-items: center; gap: 6px; }
-.records-account-name {
+.records-domain:focus-visible { outline: 2px solid var(--pink-strong); outline-offset: 1px; }
+.records-domain-top { display: flex; align-items: center; gap: 6px; padding-right: 34px; }
+.records-domain-name {
   font-size: 13.5px; font-weight: 700; color: var(--plum);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.records-account-pct {
-  margin-left: auto; font-size: 12px; font-weight: 700; color: var(--pink-deep);
-  font-variant-numeric: tabular-nums;
+.records-domain-pct {
+  margin-left: auto; font-size: 11.5px; font-weight: 700; color: var(--pink-deep);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.records-account-sub {
-  display: flex; align-items: center; gap: 6px;
+.records-domain-sub {
   font-size: 11.5px; color: var(--muted); margin-top: 1px;
+  padding-right: 34px; min-width: 0;
+}
+.records-domain-host {
+  display: block; max-width: 100%;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.records-account-sub .dot { width: 3px; height: 3px; border-radius: 50%; background: currentColor; opacity: .5; }
-.records-main {
-  min-width: 0; min-height: 0;
-  display: grid; grid-template-rows: auto auto minmax(0, 1fr);
-  padding: 12px 16px 0;
+.records-domain-meta { font-size: 11px; color: var(--muted); opacity: .9; }
+.records-domain-del {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  border: 1px solid transparent; background: transparent; color: var(--muted);
+  font-size: 11px; padding: 2px 6px; border-radius: 8px; opacity: 0;
 }
-.records-toolbar { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; }
-.records-who { min-width: 0; }
-.records-who-name { font-size: 15px; font-weight: 700; color: var(--plum); }
-.records-who-sub { font-size: 12px; color: var(--muted); }
-.records-sum { display: flex; gap: 10px; padding-bottom: 12px; flex-wrap: wrap; }
+.records-domain:hover .records-domain-del, .records-domain-del:focus-visible { opacity: 1; }
+.records-domain-del:hover { color: var(--danger); border-color: var(--line); background: #fff; }
+.records-domain-del[data-armed="1"] { opacity: 1; color: #fff; background: var(--danger); border-color: var(--danger); }
+
+/* 一个账号一段：标题 + 汇总 + 课程卡 */
+.rec-acc { margin-bottom: 16px; }
+.rec-acc-head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 6px; }
+.rec-acc-name { font-size: 14.5px; font-weight: 700; color: var(--plum); display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.rec-acc-user { font-size: 11.5px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rec-acc-time { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rec-acc-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--ink-2);
+  padding: 0 2px 8px;
+}
+.rec-acc-meta .dot { width: 3px; height: 3px; border-radius: 50%; background: currentColor; opacity: .45; }
 .records-kpi {
   flex: 1 1 0; min-width: 132px;
   border: 1px solid var(--line); border-radius: 16px;

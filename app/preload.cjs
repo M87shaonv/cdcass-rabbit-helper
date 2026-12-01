@@ -26,7 +26,7 @@ contextBridge.exposeInMainWorld('cdas', {
 
   recordsAccounts: () => ipcRenderer.invoke('records:accounts'),
   recordsLoad: (payload) => ipcRenderer.invoke('records:load', payload),
-  recordsRefreshAll: () => ipcRenderer.invoke('records:refresh-all'),
+  recordsRefreshAll: (payload) => ipcRenderer.invoke('records:refresh-all', payload),
   onRecordsUpdate: (fn) => ipcRenderer.on('records:update', (_e, data) => fn(data)),
   onRecordsState: (fn) => ipcRenderer.on('records:state', (_e, data) => fn(data)),
   onRecordsError: (fn) => ipcRenderer.on('records:error', (_e, data) => fn(data)),
