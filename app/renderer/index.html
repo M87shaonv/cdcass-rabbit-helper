@@ -30,6 +30,9 @@
     </div>
     <span class="top-meta" id="top-meta"></span>
     <span class="spacer"></span>
+    <button class="icon-btn" id="exams-open" type="button" aria-label="考试" title="考试" aria-haspopup="dialog" aria-expanded="false" aria-controls="exams-pop">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/><path d="M9.5 13h6M9.5 17h4"/></svg>
+    </button>
     <button class="icon-btn" id="records-open" type="button" aria-label="学习记录" title="学习记录" aria-haspopup="dialog" aria-expanded="false" aria-controls="records-pop">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5"/><path d="M4 19h16"/><rect x="7" y="12" width="3" height="5" rx="1"/><rect x="12" y="8.5" width="3" height="8.5" rx="1"/><rect x="17" y="10" width="3" height="7" rx="1"/></svg>
     </button>
@@ -296,6 +299,39 @@
           </div>
         </div>
         <div class="records-list" id="records-list"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="settings-layer" id="exams-layer" hidden>
+  <div class="settings-scrim" id="exams-scrim"></div>
+  <div class="settings records exams" id="exams-pop" role="dialog" aria-modal="true" aria-labelledby="exams-title">
+    <div class="settings-head">
+      <div class="records-heading">
+        <h3 id="exams-title">考试</h3>
+      </div>
+      <div class="records-head-actions">
+        <span class="records-stamp" id="exams-stamp"></span>
+        <button class="btn-sm" id="exams-refresh" type="button">刷新</button>
+        <button class="icon-btn" id="exams-close" type="button" aria-label="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="records-body">
+      <aside class="records-side">
+        <div class="records-side-title">域名</div>
+        <div id="exams-domains"></div>
+      </aside>
+      <section class="records-main">
+        <div class="records-toolbar">
+          <div class="records-who">
+            <div class="records-who-name" id="exams-domain"></div>
+            <div class="records-who-sub" id="exams-domain-sub"></div>
+          </div>
+        </div>
+        <div class="records-list" id="exams-list"></div>
       </section>
     </div>
   </div>
@@ -1692,11 +1728,247 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (!$('exams-layer').hidden) { closeExams(); return; }
     if (!$('records-layer').hidden) { closeRecords(); return; }
     if (!$('site-layer').hidden) { siteOpen(false); $('add-site').focus(); return; }
     if (settingsOpen()) { setPop(false); $('pet-style').focus(); return; }
     if (!$('expand-view').hidden) { closeExpand(); return; }
     if (!$('drawer').hidden) closeDrawer();
+  });
+
+  // —— 考试（只读：只看得到时间，不进入答题） ——
+  const exView = { domains: [], accounts: [], data: {}, at: {}, loading: {}, queued: {}, err: {}, selDomain: '' };
+  const examsOpen = () => !$('exams-layer').hidden;
+  const exAccountsOf = (platform) => exView.accounts.filter((a) => a.platform === platform);
+  const exDomainOf = (key) => exView.domains.find((d) => d.key === key) || null;
+
+  function exStatus(item) {
+    const now = Date.now();
+    const s = item.startAt ? Date.parse(item.startAt) : 0;
+    const e = item.endAt ? Date.parse(item.endAt) : 0;
+    if (item.status === 'done') return ['已完成', 'ok'];
+    if (item.status === 'ongoing') return ['进行中', 'ok'];
+    if (item.status === 'closed') return ['已结束', 'neutral'];
+    if (s && now < s) {
+      const days = (s - now) / 86400000;
+      return days <= 7 ? ['即将开始', 'warn'] : ['未开始', 'neutral'];
+    }
+    if (e && now > e) return ['已结束', 'neutral'];
+    if (s && e) return ['可参加', 'ok'];
+    return ['未定', 'neutral'];
+  }
+
+  function fmtExamTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function fmtExamRange(item) {
+    const a = fmtExamTime(item.startAt);
+    const b = fmtExamTime(item.endAt);
+    if (a && b) return a + ' 至 ' + b;
+    return a || b || '时间待定';
+  }
+
+  function examItemCard(item) {
+    const card = el('div', 'exam-item');
+    const head = el('div', 'exam-head');
+    head.appendChild(el('span', 'exam-title', item.title || '考试'));
+    const st = exStatus(item);
+    const chip = el('span', 'chip sm', st[0]);
+    chip.dataset.tone = st[1];
+    head.appendChild(chip);
+    card.appendChild(head);
+    const meta = el('div', 'exam-meta');
+    if (item.courseTitle) meta.appendChild(el('span', null, item.courseTitle));
+    meta.appendChild(el('span', 'exam-time', fmtExamRange(item)));
+    if (item.score) meta.appendChild(el('span', null, item.score + ' 分'));
+    card.appendChild(meta);
+    return card;
+  }
+
+  function exErrText(r) {
+    if (r === 'busy') return '账号正在运行，结束后再读';
+    if (r === 'need-login') return '登录已失效，先运行一次这个账号';
+    if (r === 'credentials') return '账号或密码不正确';
+    if (r === 'timeout') return '读取超时，稍后刷新重试';
+    if (r === 'network') return '网络不可用';
+    if (r === 'no-courses') return '平台没有课程';
+    if (r === 'launch-failed') return '浏览器启动失败';
+    return '读取失败，稍后刷新重试';
+  }
+
+  function renderExams() {
+    const boxes = $('exams-domains');
+    boxes.textContent = '';
+    for (const d of exView.domains) {
+      const accs = exAccountsOf(d.key);
+      const row = el('div', 'records-domain');
+      row.dataset.key = d.key;
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      if (d.key === exView.selDomain) row.setAttribute('aria-current', 'true');
+      const top = el('div', 'records-domain-top');
+      top.appendChild(el('span', 'records-domain-name', d.label));
+      const total = accs.reduce((n, a) => {
+        const v = exView.data[a.runKey];
+        return n + ((v && v.exams) ? v.exams.length : 0);
+      }, 0);
+      if (total) top.appendChild(el('span', 'records-domain-pct', total + ' 场'));
+      row.appendChild(top);
+      const sub = el('div', 'records-domain-sub');
+      sub.appendChild(el('span', 'records-domain-host', d.host || ''));
+      row.appendChild(sub);
+      const go = () => { exView.selDomain = d.key; renderExams(); ensureExamsData(false); };
+      row.addEventListener('click', go);
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
+      });
+      boxes.appendChild(row);
+    }
+
+    const list = $('exams-list');
+    list.textContent = '';
+    const d = exDomainOf(exView.selDomain);
+    if (!d) {
+      $('exams-domain').textContent = '考试';
+      $('exams-domain-sub').textContent = '选择域名';
+      $('exams-stamp').textContent = '';
+      list.appendChild(el('div', 'records-empty', '还没有数据'));
+      return;
+    }
+    const accs = exAccountsOf(d.key);
+    $('exams-domain').textContent = d.label;
+    $('exams-domain-sub').textContent = (d.host ? d.host + '，' : '') + accs.length + ' 个账号';
+    const stamps = accs.map((a) => exView.at[a.runKey] || 0).filter(Boolean);
+    $('exams-stamp').textContent = stamps.length ? '更新于 ' + fmtClock(Math.max.apply(null, stamps)) : '';
+
+    if (!accs.length) {
+      list.appendChild(el('div', 'records-empty', '没有账号'));
+      return;
+    }
+    for (const a of accs) {
+      const block = el('div', 'rec-acc');
+      const head = el('div', 'rec-acc-head');
+      const name = el('div', 'rec-acc-name', a.remark || a.username || '账号');
+      if (a.remark && a.username) name.appendChild(el('span', 'rec-acc-user', a.username));
+      head.appendChild(name);
+      const loading = exView.loading[a.runKey];
+      const progress = exView.progress && exView.progress[a.runKey];
+      if (loading) {
+        const s = el('span', 'rec-acc-time');
+        s.appendChild(el('span', 'records-spin'));
+        s.appendChild(document.createTextNode(progress && progress.total ? '读取 ' + (progress.i || 1) + '/' + progress.total : '读取中'));
+        head.appendChild(s);
+      } else if (exView.queued[a.runKey]) {
+        head.appendChild(el('span', 'rec-acc-time', '已排队'));
+      } else if (exView.at[a.runKey]) {
+        head.appendChild(el('span', 'rec-acc-time', fmtClock(exView.at[a.runKey])));
+      }
+      block.appendChild(head);
+
+      if (exView.err[a.runKey]) {
+        const hint = el('div', 'records-hint', exView.err[a.runKey]);
+        hint.dataset.tone = 'danger';
+        block.appendChild(hint);
+      }
+      const data = exView.data[a.runKey];
+      const exams = (data && data.exams) || [];
+      if (!loading && !exams.length && !exView.err[a.runKey]) {
+        block.appendChild(el('div', 'records-empty', '没有考试'));
+      }
+      for (const it of exams) block.appendChild(examItemCard(it));
+      list.appendChild(block);
+    }
+  }
+
+  async function syncExamsMeta() {
+    const r = await window.cdas.examsAccounts().catch(() => null);
+    if (!r || !r.ok) return;
+    exView.domains = r.domains || [];
+    exView.accounts = r.accounts || [];
+    for (const a of exView.accounts) {
+      if (a.exams && !exView.data[a.runKey]) {
+        exView.data[a.runKey] = { exams: a.exams };
+        exView.at[a.runKey] = a.at || 0;
+      }
+      if (a.state) {
+        exView.loading[a.runKey] = !!a.state.loading;
+        exView.queued[a.runKey] = !!a.state.queued;
+      }
+    }
+    if (!exView.selDomain || !exView.domains.some((d) => d.key === exView.selDomain)) {
+      exView.selDomain = (exView.domains[0] && exView.domains[0].key) || '';
+    }
+    renderExams();
+  }
+
+  async function ensureExamsData(force) {
+    const accs = exAccountsOf(exView.selDomain);
+    for (const a of accs) {
+      if (exView.loading[a.runKey]) continue;
+      const r = await window.cdas.examsLoad({ runKey: a.runKey, force: !!force }).catch(() => null);
+      if (!r || !r.ok) continue;
+      if (r.data) {
+        exView.data[a.runKey] = r.data;
+        exView.at[a.runKey] = r.at || 0;
+        exView.err[a.runKey] = '';
+      }
+      exView.loading[a.runKey] = !!(r.state && r.state.loading);
+      exView.queued[a.runKey] = !!(r.state && r.state.queued);
+      renderExams();
+    }
+  }
+
+  function openExams() {
+    $('exams-layer').hidden = false;
+    $('exams-open').setAttribute('aria-expanded', 'true');
+    const cur = exView.accounts.find((a) => a.runKey === selected);
+    if (cur) exView.selDomain = cur.platform;
+    syncExamsMeta().then(() => ensureExamsData(false));
+    $('exams-close').focus();
+  }
+  function closeExams() {
+    $('exams-layer').hidden = true;
+    $('exams-open').setAttribute('aria-expanded', 'false');
+    $('exams-open').focus();
+  }
+
+  $('exams-open').addEventListener('click', () => { if (examsOpen()) closeExams(); else openExams(); });
+  $('exams-close').addEventListener('click', closeExams);
+  $('exams-scrim').addEventListener('click', closeExams);
+  $('exams-refresh').addEventListener('click', () => {
+    for (const a of exAccountsOf(exView.selDomain)) exView.err[a.runKey] = '';
+    ensureExamsData(true);
+  });
+
+  window.cdas.onExamsUpdate((u) => {
+    if (!u || !u.runKey) return;
+    exView.data[u.runKey] = u.data;
+    exView.at[u.runKey] = u.at || Date.now();
+    exView.loading[u.runKey] = false;
+    exView.queued[u.runKey] = false;
+    exView.err[u.runKey] = '';
+    if (examsOpen()) renderExams();
+  });
+  window.cdas.onExamsState((s) => {
+    if (!s || !s.runKey) return;
+    exView.loading[s.runKey] = !!s.loading;
+    exView.queued[s.runKey] = !!s.queued;
+    if (s.progress) {
+      exView.progress = exView.progress || {};
+      exView.progress[s.runKey] = s.progress;
+    }
+    if (examsOpen()) renderExams();
+  });
+  window.cdas.onExamsError((e) => {
+    if (!e || !e.runKey) return;
+    exView.loading[e.runKey] = false;
+    exView.queued[e.runKey] = false;
+    exView.err[e.runKey] = exErrText(e.reason);
+    if (examsOpen()) renderExams();
   });
 
   // —— 主进程事件 ——

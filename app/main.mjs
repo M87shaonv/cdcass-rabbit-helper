@@ -1589,6 +1589,159 @@ function flushPendingRecords(runKey) {
   }, 1500);
 }
 
+// —— 考试时间（只读，不进入答题）——
+// 读的是课程目录最下方「考试」节点里的信息卡：标题、起止时间、总分、状态。
+// 同一时间只开一个抓取浏览器：一次要点开每门课的目录，开多了既慢又容易被平台限流。
+const examsCache = new Map();      // runKey -> { at, data }
+const examsLoading = new Map();    // runKey -> { stage, i, total, text }
+const examsProc = new Map();       // runKey -> child
+const examsQueue = [];             // 等待抓取的账号
+let examsBusy = false;
+
+const examsFile = (runKey) => logsPath('exams-' + previewKey(runKey) + '.json');
+
+function loadExamsDisk(runKey) {
+  if (examsCache.has(runKey)) return examsCache.get(runKey);
+  try {
+    const data = JSON.parse(fs.readFileSync(examsFile(runKey), 'utf8'));
+    const rec = { at: Date.parse(data.fetchedAt || 0) || 0, data };
+    examsCache.set(runKey, rec);
+    return rec;
+  } catch (e) { return null; }
+}
+
+function examsState(runKey) {
+  return {
+    loading: examsLoading.has(runKey),
+    queued: examsQueue.indexOf(runKey) >= 0,
+    progress: examsLoading.get(runKey) || null,
+  };
+}
+
+function refreshExams(runKey, opts = {}) {
+  if (!runKey || examsProc.has(runKey)) return;
+  if (examsQueue.indexOf(runKey) >= 0) return;
+  const rec = loadExamsDisk(runKey);
+  if (!opts.force && rec && Date.now() - rec.at < 10 * 60000) return;
+  if (!accountByRunKey(runKey)) return;
+  if (activeRun(runKey)) {
+    // 浏览器正被刷课引擎占用：不抢 profile，等这轮跑完再看
+    send('exams:error', { runKey, reason: 'busy' });
+    return;
+  }
+  examsQueue.push(runKey);
+  send('exams:state', Object.assign({ runKey }, examsState(runKey)));
+  pumpExams();
+}
+
+function pumpExams() {
+  if (examsBusy) return;
+  while (examsQueue.length) {
+    const runKey = examsQueue.shift();
+    if (examsProc.has(runKey) || !accountByRunKey(runKey)) continue;
+    examsBusy = true;
+    runExams(runKey).finally(() => { examsBusy = false; pumpExams(); });
+    return;
+  }
+}
+
+function runExams(runKey) {
+  return new Promise((resolve) => {
+    const hit = accountByRunKey(runKey);
+    if (!hit) return resolve();
+    const cfg = loadConfig();
+    const pass = lockedKeys.has(runKey) ? '' : decryptAccount(hit.acc);
+    examsLoading.set(runKey, { stage: 'start', i: 0, total: 0, text: '准备读取' });
+    send('exams:state', Object.assign({ runKey }, examsState(runKey)));
+
+    let child = null;
+    try {
+      child = spawn(process.execPath, [path.join(engineDir, 'exams.mjs'), hit.platform], {
+        cwd: root,
+        env: childEnv({
+          CDCAS_PROFILE: runKey,
+          CDCAS_HIDDEN: '1',
+          CDCAS_BROWSER: cfg.browser || 'auto',
+          CDCAS_SCHOOL: schoolOf(hit.platform),
+        }),
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+      });
+    } catch (e) {
+      examsLoading.delete(runKey);
+      send('exams:error', { runKey, reason: 'spawn-failed', message: String(e && e.message || e) });
+      return resolve();
+    }
+    examsProc.set(runKey, child);
+
+    let done = false;
+    let payload = null;
+    let buf = '';
+    let tail = '';
+    let tm = null;
+
+    const finish = (err) => {
+      if (done) return;
+      done = true;
+      clearTimeout(tm);
+      examsProc.delete(runKey);
+      examsLoading.delete(runKey);
+      try { child.kill(); } catch (e) {}
+      if (payload && payload.ok) {
+        const rec = { at: Date.parse(payload.fetchedAt || 0) || Date.now(), data: payload };
+        examsCache.set(runKey, rec);
+        try { fs.writeFileSync(examsFile(runKey), JSON.stringify(payload)); } catch (e) {}
+        send('exams:update', { runKey, at: rec.at, data: payload });
+      } else {
+        if (!quitting) bootLog('[exams] ' + runKey + ' 失败 reason=' + ((payload && payload.reason) || err || 'failed') + ' tail=' + tail.slice(-1200));
+        send('exams:error', {
+          runKey,
+          reason: (payload && payload.reason) || err || 'failed',
+          message: (payload && payload.message) || '',
+        });
+      }
+      send('exams:state', Object.assign({ runKey }, examsState(runKey)));
+      resolve();
+    };
+
+    tm = setTimeout(() => finish('timeout'), 5 * 60 * 1000);
+
+    child.stdout.on('data', (d) => {
+      tail = (tail + String(d)).slice(-4000);
+      buf += String(d);
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (line.startsWith('@@prog ')) {
+          try {
+            const j = JSON.parse(line.slice(7));
+            examsLoading.set(runKey, j);
+            send('exams:state', Object.assign({ runKey }, examsState(runKey)));
+          } catch (e) {}
+        } else if (line.startsWith('@@exams ')) {
+          try { payload = JSON.parse(line.slice(8)); } catch (e) {}
+        }
+      }
+    });
+    child.stderr.on('data', (d) => { tail = (tail + String(d)).slice(-4000); });
+    child.on('message', (m) => {
+      if (!m || m.t !== 'auth-ready') return;
+      try {
+        child.send({
+          t: 'auth',
+          user: (hit.acc && hit.acc.username) || '',
+          pass,
+          school: schoolOf(hit.platform),
+        });
+      } catch (e) {}
+    });
+    child.on('error', (e) => finish(String(e && e.message || e)));
+    // 用 close 而不是 exit：管道读完才触发，@@exams 不会丢
+    child.on('close', (code) => finish(payload ? '' : 'exit-' + code));
+  });
+}
+
 // screencast 是主通道；文件预览只在 screencast 不可用/超时时兜底
 function pollPreview() {
   let files = [];
@@ -1865,6 +2018,47 @@ function registerIpc() {
       }
     }
     return { ok: true, accounts, domains };
+  });
+
+  // —— 考试（只读）——
+  ipcHandle('exams:accounts', () => {
+    const cfg = loadConfig();
+    const accounts = [];
+    const domains = [];
+    for (const platform of platformKeys(cfg)) {
+      const list = accountsOf(cfg, platform);
+      if (!list.length) continue;
+      domains.push({ key: platform, label: siteLabel(platform), host: siteHost(siteOrigin(platform)) });
+      for (const acc of list) {
+        const runKey = runKeyOf(platform, acc);
+        const rec = loadExamsDisk(runKey);
+        accounts.push({
+          runKey,
+          platform,
+          platformLabel: siteLabel(platform),
+          username: acc.username || '',
+          remark: acc.remark || '',
+          active: activeRun(runKey),
+          at: rec ? rec.at : 0,
+          exams: rec && rec.data ? rec.data.exams : null,
+          state: examsState(runKey),
+        });
+      }
+    }
+    return { ok: true, domains, accounts };
+  });
+
+  ipcHandle('exams:load', (e, p) => {
+    const runKey = String((p && p.runKey) || '');
+    if (!runKey) return { ok: false, error: '缺少账号' };
+    const force = !!(p && p.force);
+    const rec = loadExamsDisk(runKey);
+    const st = examsState(runKey);
+    if (!st.loading && !st.queued) {
+      // 没有缓存就自动读一次；缓存超过 10 分钟就顺手刷新，避免看到过期的考试时间
+      if (!rec || force || Date.now() - rec.at > 10 * 60000) refreshExams(runKey, { force });
+    }
+    return { ok: true, at: rec ? rec.at : 0, data: rec ? rec.data : null, state: st };
   });
 
   ipcHandle('records:load', (e, p) => {
@@ -2191,7 +2385,8 @@ function runExamProbe() {
     let buf = '';
     let child = null;
     try {
-      child = spawn(process.execPath, [path.join(engineDir, 'exam.mjs'), platform], {
+      const script = process.env.CDCAS_EXAM_SCRIPT || 'exam.mjs';
+      child = spawn(process.execPath, [path.join(engineDir, script), platform], {
         cwd: root,
         env: childEnv({
           CDCAS_PROFILE: runKey,
@@ -2218,7 +2413,7 @@ function runExamProbe() {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, buf);
       } catch (e) {}
-      const m = buf.match(/@@exam (.*)/);
+      const m = buf.match(/@@exams? (.*)/);
       console.log('[exam] exit ' + code + ' saved ' + file);
       if (m) console.log('[exam] ' + m[1].slice(0, 6000));
       resolve();

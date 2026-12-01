@@ -236,6 +236,32 @@ async function main() {
         }));
         log('记录接口节点 ' + (rec.list || []).length + ' 个');
       } catch (e) { log('记录接口读取失败：' + (e && e.message || e).slice(0, 80)); }
+      // 课程目录在节点页才渲染：课程页只有「继续学习」，先进节点页再抓目录
+      if (!(await page.$('.detmain-navlist'))) {
+        const go = await page.$('a.btn1[href*="/user/node"]') || await page.$('a[href*="/user/node"][class*="btn"]');
+        if (go) {
+          await go.click({ timeout: 5000 }).catch(() => {});
+          await page.waitForSelector('.detmain-navlist', { timeout: 12000 }).catch(() => {});
+          await sleep(600);
+        }
+      }
+      const examSection = await page.evaluate(() => {
+        const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const nav = document.querySelector('.detmain-navlist') || document.querySelector('[class*="navlist"]');
+        if (!nav) return null;
+        const all = Array.from(nav.querySelectorAll('*')).slice(0, 260).map((el) => ({
+          tag: el.tagName.toLowerCase(),
+          cls: String(el.className || '').slice(0, 60),
+          text: clean(el.textContent).slice(0, 40),
+          href: (el.getAttribute && el.getAttribute('href')) || '',
+          dataId: (el.getAttribute && (el.getAttribute('data-id') || el.getAttribute('data-node') || '')) || '',
+        })).filter((x) => x.text && x.text.length <= 40);
+        return {
+          examish: all.filter((x) => /考试|测验|考核|测评/.test(x.text)).slice(0, 20),
+          all: all.slice(0, 60),
+          html: nav.outerHTML.slice(0, 3500),
+        };
+      }).catch(() => null);
       const info = await page.evaluate(() => {
         const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
         const nodes = [];
@@ -256,7 +282,7 @@ async function main() {
         const examish = nodes.filter((n) => /考试|测验|考核|测评|测试|作业|答题/.test(n.text));
         return { nodes: nodes.slice(0, 120), tabs, examish };
       }).catch(() => null);
-      courseInfo.push({ courseId: c.courseId, title: c.title, cardProgress: c.progress, ...info, rawNodes });
+      courseInfo.push({ courseId: c.courseId, title: c.title, cardProgress: c.progress, ...info, rawNodes, examSection });
       log('课程《' + c.title + '》节点 ' + (info && info.nodes.length || 0) + ' 个，考试相关 ' + (info && info.examish.length || 0) + ' 个');
     } catch (e) {
       courseInfo.push({ courseId: c.courseId, title: c.title, error: String(e && e.message || e).slice(0, 120) });

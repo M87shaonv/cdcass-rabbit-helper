@@ -775,6 +775,21 @@ input[type="range"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(20
   animation: recspin .8s linear infinite; display: inline-block; vertical-align: -1px; margin-right: 6px;
 }
 @keyframes recspin { to { transform: rotate(360deg); } }
+/* —— 考试（只读） —— */
+.exams { height: min(480px, 100%); }
+.exam-item {
+  border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 14px; margin-bottom: 8px; background: var(--surface);
+}
+.exam-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.exam-title {
+  font-size: 14px; font-weight: 600; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exam-head .chip { margin-left: auto; flex: none; }
+.exam-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 5px; font-size: 12px; color: var(--muted); }
+.exam-time { font-variant-numeric: tabular-nums; }
+
 @media (max-width: 900px) {
   .records-body {
     grid-template-columns: 176px minmax(0, 1fr);
