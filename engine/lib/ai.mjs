@@ -145,7 +145,9 @@ export async function callAI(o = {}) {
     body = {
       model,
       max_tokens: maxTokens,
-      system,
+      // system 按缓存块发：一场考试几十题，提示词不必每次重新计费；
+      // 不支持数组的兼容层会在 400 降级里还原成字符串再试
+      system: system ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] : undefined,
       messages: [{ role: 'user', content: user }],
     };
   } else if (format === 'gemini') {
@@ -177,7 +179,27 @@ export async function callAI(o = {}) {
   }
 
   const ctrl = new AbortController();
-  const tm = setTimeout(() => ctrl.abort(), timeoutMs);
+  let timedOut = false;
+  const tm = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+  // 外部中断：停止、暂停、重新答题时不用干等超时
+  const outer = o.signal;
+  const onOuter = () => { try { ctrl.abort(); } catch (e) {} };
+  if (outer) {
+    if (outer.aborted) onOuter();
+    else if (typeof outer.addEventListener === 'function') outer.addEventListener('abort', onOuter);
+  }
+  // 退避等待也要能被外部中断，否则点了停止还要等满 8 秒
+  const sleepMs = (ms) => new Promise((r) => {
+    const t = setTimeout(r, ms);
+    if (outer) outer.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true });
+  });
+  // 偶发限流/网关 5xx 值得等一会儿再试一次，不该直接空一题
+  const RETRY_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+  const retryDelay = (res, i) => {
+    const ra = Number(res && res.headers && res.headers.get && res.headers.get('retry-after'));
+    if (Number.isFinite(ra) && ra > 0) return Math.min(ra * 1000, 8000);
+    return Math.min(700 * Math.pow(2, i) + Math.random() * 500, 8000);
+  };
   try {
     const attempt = async (payload) => {
       const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: ctrl.signal });
@@ -186,7 +208,19 @@ export async function callAI(o = {}) {
       try { jj = t ? JSON.parse(t) : null; } catch (e) { jj = null; }
       return { r, t, jj };
     };
-    let out = await attempt(body);
+    let out = null;
+    for (let i = 0; i <= 2; i++) {
+      try {
+        out = await attempt(body);
+      } catch (e) {
+        // 网络抖动再试；被主动取消或已经用满次数就交给外层
+        if (ctrl.signal.aborted || i === 2) throw e;
+        await sleepMs(600 * Math.pow(2, i) + Math.random() * 400);
+        continue;
+      }
+      if (!RETRY_STATUS.has(out.r.status) || i === 2) break;
+      await sleepMs(retryDelay(out.r, i));
+    }
     let { r: res, t: raw, jj: j } = out;
     // 各家的可选参数一直在变（温度、max_tokens 的名字）：400 且提示参数问题时，去掉可选参数再试一次
     if (!res.ok && res.status === 400) {
@@ -195,6 +229,8 @@ export async function callAI(o = {}) {
         const lean = JSON.parse(JSON.stringify(body));
         delete lean.temperature; delete lean.top_p; delete lean.top_k;
         delete lean.max_tokens; delete lean.max_completion_tokens;
+        // 兼容层不认数组形式的 system：还原成纯文本
+        if (Array.isArray(lean.system)) lean.system = lean.system.map((p) => (p && p.text) || '').join('\n');
         if (lean.generationConfig) { delete lean.generationConfig.temperature; delete lean.generationConfig.maxOutputTokens; }
         out = await attempt(lean);
         res = out.r; raw = out.t; j = out.jj;
@@ -212,13 +248,15 @@ export async function callAI(o = {}) {
     return done({ ok: true, text });
   } catch (e) {
     const aborted = e && (e.name === 'AbortError' || /aborted/i.test(String(e.message)));
+    if (outer && outer.aborted) return done({ ok: false, reason: 'aborted', message: '已取消' });
     return done({
       ok: false,
       reason: aborted ? 'timeout' : 'network',
-      message: aborted ? '请求超时' : String((e && e.message) || e).slice(0, 200),
+      message: aborted ? (timedOut ? '请求超时' : '请求被中断') : String((e && e.message) || e).slice(0, 200),
     });
   } finally {
     clearTimeout(tm);
+    if (outer && typeof outer.removeEventListener === 'function') outer.removeEventListener('abort', onOuter);
   }
 }
 
@@ -232,6 +270,7 @@ export const AI_ERROR_TEXT = {
   timeout: '请求超时',
   network: '网络不通',
   empty: '模型没有返回内容',
+  aborted: '已取消',
 };
 
 // 向平台要一份当前可用的模型列表。各家的模型名改得比文档快，配完后拉一次最准。

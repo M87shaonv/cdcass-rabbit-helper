@@ -123,7 +123,7 @@ async function persistSession() {
   try {
     const st = await ctx.storageState();
     const how = await saveState(profileName, st);
-    log(how === 'enc' ? '会话快照已加密保存' : '会话快照已保存（未加密：主程序未运行）');
+    log(how === 'enc' ? '会话快照已加密保存' : how === 'plain' ? '会话快照已保存（明文，仅调试）' : '会话快照没有存上：加密服务不可用');
   } catch (e) { log('会话快照保存失败：' + (e && e.message || e)); }
 }
 

@@ -154,7 +154,14 @@ export function fetchRecordPage(page, courseId, opts = {}) {
 }
 
 // 全量：跟着 pageInfo.pageCount 翻完；顺带按 nodeId 去重
+// 结果按课程缓存几秒：一节课的检查点会连着问好几次，每次翻 20 页太亏
+const courseCache = new Map();   // courseId -> { at, data }
+const COURSE_CACHE_MS = 5000;
+
 export async function fetchCourseRecord(page, courseId, opts = {}) {
+  const key = String(courseId);
+  const hit = courseCache.get(key);
+  if (!opts.fresh && hit && Date.now() - hit.at < COURSE_CACHE_MS) return hit.data;
   const first = await fetchRecordPage(page, courseId, { page: 1 });
   const out = new Map();
   const add = (items) => { for (const it of items) out.set(it.nodeId, it); };
@@ -166,18 +173,21 @@ export async function fetchCourseRecord(page, courseId, opts = {}) {
     add(r.list);
   }
   const list = Array.from(out.values());
-  return { list, total: list.length, pageInfo: first.pageInfo };
+  const data = { list, total: list.length, pageInfo: first.pageInfo };
+  if (courseCache.size > 60) courseCache.clear();
+  courseCache.set(key, { at: Date.now(), data });
+  return data;
 }
 
 // 单个节点最新状态：用章节名做服务端筛选，通常只回 1–2 行，比翻全量便宜
-export async function fetchNodeRecord(page, courseId, nodeId, name) {
+export async function fetchNodeRecord(page, courseId, nodeId, name, opts = {}) {
   if (name) {
     const r = await fetchRecordPage(page, courseId, { name });
     const hit = r.list.find((x) => x.nodeId === String(nodeId));
     if (hit) return hit;
   }
   // 名字被改过或筛选不到：退回全量
-  const all = await fetchCourseRecord(page, courseId);
+  const all = await fetchCourseRecord(page, courseId, opts);
   return all.list.find((x) => x.nodeId === String(nodeId)) || null;
 }
 

@@ -235,7 +235,7 @@
         <div class="pop-row"><label for="style-opacity">透明</label><input id="style-opacity" type="range" min="30" max="100" step="5" value="100"><output id="style-opacity-val">100%</output></div>
       </div>
       <div class="about-card" id="about-card">
-        <div class="about-brand">小兔助手 <span id="about-version">v0.5.2</span></div>
+        <div class="about-brand">小兔助手 <span id="about-version">v0.5.3</span></div>
         <p class="about-line">如果这个项目帮到了你，欢迎请我喝一杯奶茶。打赏完全自愿，不影响任何功能。</p>
         <p class="about-line">该软件完全免费，若付费使用，立即退款投诉。</p>
         <p class="about-line">如有反馈或其他项目需求，欢迎咨询邮箱：<span class="about-mail">2703966790@qq.com</span></p>
@@ -1077,7 +1077,12 @@
     paintWaits();
     const hit = selected ? accountByRun(selected) : null;
     if (hit) {
-      const c = previewChip(hit.acc, !!bestImage(hit.acc.runKey));
+      // 完成态要先于画面判断：学完的账号没有画面，直接按 previewChip 会翻回「未开始」
+      const p0 = phaseOf(hit.acc.runKey);
+      const st0 = statuses[hit.acc.runKey] || null;
+      const finished = !!(st0 && (st0.state === 'done' || (st0.state === 'idle' && st0.allDone)));
+      const doneHit = !!doneAt[hit.acc.runKey] && (!ACTIVE.includes(p0) || finished);
+      const c = doneHit ? ['全部完成', 'ok'] : previewChip(hit.acc, !!bestImage(hit.acc.runKey));
       $('preview-chip').textContent = c[0];
       $('preview-chip').dataset.tone = c[1];
     }
@@ -2148,8 +2153,10 @@
       pickToggle('ai-model-pop', 'ai-model-btn', false);
     }
   });
-  // 面板一滚，fixed 的弹层就对不上了，直接收起
-  document.addEventListener('scroll', () => {
+  // 面板一滚，fixed 的弹层就对不上了，直接收起；弹层自己滚动（模型列表）不算
+  document.addEventListener('scroll', (e) => {
+    const t = e.target;
+    if (t && t.nodeType === 1 && t.closest && t.closest('.pick-pop')) return;
     pickToggle('ai-preset-pop', 'ai-preset-btn', false);
     pickToggle('ai-model-pop', 'ai-model-btn', false);
   }, true);
@@ -2251,7 +2258,9 @@
     cfg.ai = r;
     aiKeyPlain = '';
     aiKeyMask();
-    aiHint(r.ready ? '已配置' : '未配置', r.ready ? 'ok' : 'warn');
+    // 换了服务商但没重填 Key：提示一下，别把旧 Key 发到新地址还以为配好了
+    if (r.needKey) aiHint('已换服务商，建议重填 API Key', 'warn');
+    else aiHint(r.ready ? '已配置' : '未配置', r.ready ? 'ok' : 'warn');
     return r;
   }
   function saveAiForm() {
@@ -2322,7 +2331,10 @@
       aiFillModels(r.models);
       if (!v.model) { $('ai-model').value = r.models[0]; saveAiForm(); }
     }
-    aiHint(r.message || (r.ok ? '连接正常' : '测试失败'), r.ok ? 'ok' : 'danger');
+    // 通了但答非所问时，把模型原话露出来，比只写“连接正常”有用
+    const sample = String(r.sample || '').trim();
+    const msg = r.message || (r.ok ? '连接正常' : '测试失败');
+    aiHint(r.ok && sample && !/正常/.test(sample) ? msg + '，回复：' + sample : msg, r.ok ? 'ok' : 'danger');
   });
   function focusAiCard() {
     const card = $('ai-card');

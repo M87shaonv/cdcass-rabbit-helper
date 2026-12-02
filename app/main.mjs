@@ -179,6 +179,7 @@ const ABOUT_IMAGES = [
 ];
 let integrityFailed = false;
 let aboutVerified = false;
+let aboutRetry = 0;         // 渲染层没回报时的重试次数，只用于容错，不参与完整性判定
 
 let win = null;
 let firstPaintOk = false;   // 主窗口是否已成功加载出界面（用于判断"窗口空白/没反应"）
@@ -384,18 +385,32 @@ function failIntegrity(reason) {
 function cleanupOldLogs() {
   const dir = path.join(dataHome, 'logs');
   const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+  // 顶层只清自己写的日志；子目录（考试留档：试卷 DOM、题目、答案、截图）整目录一起清，
+  // 那些比日志敏感得多，不能长期留在磁盘上
+  const PAT = /^(status-|preview-|login-report-|login-fail-|run-|exam-|live-|ocr-server\.log$|ocr-diag\.log$)/;
   let removed = 0;
-  try {
-    for (const f of fs.readdirSync(dir)) {
-      if (!/^(status-|preview-|login-report-|run-|ocr-server\.log$)/.test(f)) continue;
-      const full = path.join(dir, f);
+  let freed = 0;
+  const sweep = (d, deep) => {
+    let ents = [];
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of ents) {
+      const full = path.join(d, ent.name);
+      if (ent.isDirectory()) {
+        if (deep < 3) sweep(full, deep + 1);
+        continue;
+      }
+      if (!deep && !PAT.test(ent.name)) continue;
       try {
         const st = fs.statSync(full);
-        if (st.isFile() && st.mtimeMs < cutoff) { fs.rmSync(full, { force: true }); removed += 1; }
+        if (!st.isFile() || st.mtimeMs >= cutoff) continue;
+        freed += st.size;
+        fs.rmSync(full, { force: true });
+        removed += 1;
       } catch (e) {}
     }
-  } catch (e) {}
-  if (removed) bootLog('logs cleanup removed=' + removed);
+  };
+  sweep(dir, 0);
+  if (removed) bootLog('logs cleanup removed=' + removed + ' bytes=' + freed);
 }
 
 function log(line) {
@@ -549,6 +564,7 @@ function setPhase(runKey, next, extra = {}) {
 function configPath() { return path.join(dataHome, 'config.json'); }
 let cfgCache = null;
 let cfgMtime = 0;
+let cfgCheckedAt = 0;
 
 function normalizeHost(input) {
   const raw = String(input || '').trim();
@@ -655,12 +671,18 @@ function applyDefaults(cfg) {
     qMin: clamp(Number(ai.qMin) || 5, 2, 300),
     qMax: clamp(Number(ai.qMax) || 30, 3, 600),
     temperature: clamp(Number(ai.temperature) || 0.72, 0, 1.3),
+    // 测试连通拉回来的真实模型列表要留在配置里，否则重启就退回写死的老名字
+    models: Array.isArray(ai.models) ? ai.models.filter((s) => typeof s === 'string' && s).slice(0, 300) : [],
+    modelsAt: Number(ai.modelsAt) || 0,
   };
   if (cfg.ai.qMax < cfg.ai.qMin) cfg.ai.qMax = cfg.ai.qMin;
   return cfg;
 }
 
 function loadConfig() {
+  // 配置只由本进程写，10 秒内直接吃缓存：以前每次 statSync，被萌宠/状态推送带着每秒跑好几遍
+  if (cfgCache && Date.now() - cfgCheckedAt < 10000) return cfgCache;
+  cfgCheckedAt = Date.now();
   let mtime = 0;
   try { mtime = fs.statSync(configPath()).mtimeMs; } catch (e) {}
   if (cfgCache && mtime && mtime === cfgMtime) return cfgCache;
@@ -676,6 +698,7 @@ function saveConfig(patch) {
   const cfg = Object.assign({}, loadConfig(), patch);
   writeConfigFile(cfg);
   cfgCache = cfg;
+  cfgCheckedAt = Date.now();
   try { cfgMtime = fs.statSync(configPath()).mtimeMs; } catch (e) { cfgMtime = 0; }
   return cfg;
 }
@@ -705,6 +728,37 @@ function decryptSecret(ai) {
   }
   return ai.keyPlain || '';
 }
+// 以前 DPAPI 不可用时留下的明文密码/Key：现在可用了就立刻加密并删掉明文字段
+function migratePlainSecrets() {
+  if (!safeStorage.isEncryptionAvailable()) return;
+  const cfg = loadConfig();
+  let changed = false;
+  const accounts = cfg.accounts || {};
+  for (const platform of Object.keys(accounts)) {
+    const list = Array.isArray(accounts[platform]) ? accounts[platform] : [];
+    for (const acc of list) {
+      const plain = String(acc.passwordPlain || '');
+      if (!plain) continue;
+      try {
+        acc.passwordEnc = safeStorage.encryptString(plain).toString('base64');
+        delete acc.passwordPlain;
+        changed = true;
+      } catch (e) {}
+    }
+  }
+  const ai = cfg.ai || {};
+  if (String(ai.keyPlain || '')) {
+    try {
+      ai.keyEnc = safeStorage.encryptString(String(ai.keyPlain)).toString('base64');
+      ai.keyPlain = '';
+      changed = true;
+    } catch (e) {}
+  }
+  if (changed) {
+    saveConfig({ accounts, ai });
+    bootLog('plain secrets migrated to dpapi');
+  }
+}
 // 本地模型（Ollama / LM Studio）通常不校验 key，这种情况不算“没配置”
 function aiConfigured(ai) {
   if (!ai || !ai.baseUrl || !ai.model) return false;
@@ -726,7 +780,9 @@ function aiForRenderer() {
     qMax: ai.qMax,
     ready: aiConfigured(ai),
     presets: AI_PRESETS,
-    models: Array.isArray(ai.models) ? ai.models : [],
+    // 一个月前的列表参考价值不大，各家的在售模型换得快
+    models: (Array.isArray(ai.models) && ai.models.length
+      && (!ai.modelsAt || Date.now() - ai.modelsAt < 30 * 86400000)) ? ai.models : [],
     styles: ANSWER_STYLES.map((s) => ({ id: s.id, label: s.label })),
     formats: [
       { id: 'openai', label: 'OpenAI 兼容' },
@@ -2159,6 +2215,7 @@ function lockNavigation(wc) {
 
 function createWindow() {
   firstPaintOk = false;
+  aboutRetry = 0;
   win = new BrowserWindow({
     width: 1040,
     height: 820,
@@ -2181,7 +2238,16 @@ function createWindow() {
     firstPaintOk = true;
     lockZoom(win.webContents);
     setTimeout(() => {
-      if (!aboutVerified && win && !win.isDestroyed()) failIntegrity('renderer did not verify about');
+      if (aboutVerified || !win || win.isDestroyed()) return;
+      // 渲染层一次 JS 异常或机器卡顿不该让程序直接退出：重载重试一次，仍无回报只记日志。
+      // 真正判定失败只看文案/图片哈希不符（about:verify 里）。
+      if (aboutRetry < 1) {
+        aboutRetry += 1;
+        bootLog('renderer did not verify about, reload once');
+        try { win.webContents.reload(); } catch (e) {}
+        return;
+      }
+      bootLog('renderer still did not verify about, continue');
     }, 10000);
   });
   win.webContents.on('did-fail-load', (e, code, desc) => {
@@ -2440,6 +2506,10 @@ function registerIpc() {
   ipcHandle('ai:save', (e, p) => {
     const cur = loadConfig().ai;
     const next = Object.assign({}, cur);
+    // 换了服务商或接口地址：旧 Key 可能属于旧平台，别默默发到新地址去
+    const switched = (typeof p?.preset === 'string' && p.preset && p.preset !== cur.preset)
+      || (p && 'baseUrl' in p && String(p.baseUrl || '').trim() !== String(cur.baseUrl || '').trim());
+    const gaveKey = !!(p && typeof p.key === 'string' && p.key.trim());
     if (p && typeof p === 'object') {
       if ('preset' in p) next.preset = String(p.preset || 'custom').slice(0, 40);
       if ('format' in p) next.format = ['openai', 'anthropic', 'gemini'].includes(p.format) ? p.format : 'openai';
@@ -2453,7 +2523,7 @@ function registerIpc() {
       if (next.qMax < next.qMin) next.qMax = next.qMin;
       if (p.clearKey) { next.keyEnc = ''; next.keyPlain = ''; }
       // 换了接口地址，之前拉回来的模型列表就不作数了
-      if ('baseUrl' in p && String(p.baseUrl || '').trim() !== String(cur.baseUrl || '')) next.models = [];
+      if ('baseUrl' in p && String(p.baseUrl || '').trim() !== String(cur.baseUrl || '')) { next.models = []; next.modelsAt = 0; }
       if (typeof p.key === 'string' && p.key.trim()) {
         const enc = encryptSecret(p.key.trim());
         next.keyEnc = enc.keyEnc;
@@ -2461,7 +2531,10 @@ function registerIpc() {
       }
     }
     saveConfig({ ai: next });
-    return Object.assign({ ok: true }, aiForRenderer());
+    const out = Object.assign({ ok: true }, aiForRenderer());
+    // 只提示不强制清空：同一家的中转地址换域名时，旧 Key 往往还能用
+    out.needKey = !!(switched && !gaveKey && out.hasKey);
+    return out;
   });
 
   // 连通性测试用当前表单里的值（还没保存也能试），key 留空就用已存的
@@ -2486,16 +2559,18 @@ function registerIpc() {
       temperature: 0,
       timeoutMs: 30000,
     });
-    // 顺手把平台真实的模型列表取回来：各家改模型名比改文档快，内置列表迟早会旧
+    // 只有主调用成功才去拉模型列表：失败还等 12 秒，用户只会以为程序卡住
     let models = [];
-    try {
-      const lm = await listModels({ format: use.format, baseUrl: use.baseUrl, key: use.key });
-      if (lm && lm.ok) models = lm.models;
-    } catch (err) {}
-    if (models.length) {
-      const cfg = loadConfig();
-      cfg.ai = Object.assign({}, cfg.ai, { models });
-      saveConfig(cfg);
+    if (r.ok) {
+      try {
+        const lm = await listModels({ format: use.format, baseUrl: use.baseUrl, key: use.key });
+        if (lm && lm.ok) models = lm.models;
+      } catch (err) {}
+      if (models.length) {
+        const cfg = loadConfig();
+        cfg.ai = Object.assign({}, cfg.ai, { models, modelsAt: Date.now() });
+        saveConfig(cfg);
+      }
     }
     if (r.ok) return { ok: true, ms: r.ms, message: '连接正常，用时 ' + r.ms + ' 毫秒', sample: String(r.text).slice(0, 20), model: use.model, models };
     return {
@@ -3314,12 +3389,14 @@ if (PROBE) {
     cleanupOldLogs();
     if (SMOKE) {
       try { fs.rmSync(path.join(dataHome, 'config.json'), { force: true }); } catch (e) {}
+      cfgCache = null; cfgMtime = 0; cfgCheckedAt = 0;
       try {
         for (const f of fs.readdirSync(path.join(dataHome, 'logs'))) {
           if (/^(status-|preview-|stop-)/.test(f)) fs.rmSync(path.join(dataHome, 'logs', f), { force: true });
         }
       } catch (e) {}
     }
+    migratePlainSecrets();
     registerIpc();
     createWindow();
     if (SMOKE || loadConfig().pet !== false) createPetWindow();

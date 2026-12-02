@@ -79,9 +79,8 @@ export async function loadState(profileName) {
   let obj = null;
   try { obj = JSON.parse(fs.readFileSync(plainFile, 'utf8')); } catch (e) { obj = null; }
   if (!obj) return null;
-  // 旧版本留下的明文快照：立刻转成加密存储并删掉明文
-  const how = await saveState(profileName, obj);
-  if (how === 'enc') { try { fs.rmSync(plainFile, { force: true }); } catch (e) {} }
+  // 旧版本留下的明文快照：立刻转成加密存储，saveState 会顺手删掉明文
+  await saveState(profileName, obj);
   return obj;
 }
 
@@ -92,8 +91,15 @@ export async function saveState(profileName, state) {
   const enc = await rpc('encrypt', text);
   if (enc) {
     writeAtomic(path.join(dir, ENC), enc);
+    // 以前加密失败留下的明文快照，加密成功后立刻删掉
+    try { fs.rmSync(path.join(dir, PLAIN), { force: true }); } catch (e) {}
     return 'enc';
   }
-  writeAtomic(path.join(dir, PLAIN), text);
-  return 'plain';
+  // 加密服务不可用时不写明文：这次就当没存上，调用方下次重新登录。
+  // 本地调试要留明文时用 CDCAS_PLAIN_STATE=1 显式放行。
+  if (process.env.CDCAS_PLAIN_STATE === '1') {
+    writeAtomic(path.join(dir, PLAIN), text);
+    return 'plain';
+  }
+  return 'none';
 }

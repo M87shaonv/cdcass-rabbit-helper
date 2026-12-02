@@ -21,7 +21,7 @@ import https from 'node:https';
 import { chromium } from 'playwright-core';
 import { resolveSite, profileDir, logsDir, chromeLaunch } from './sites.mjs';
 import { loadState, saveState } from './lib/session.mjs';
-import { autoLogin, sessionProblem, dismissPopups } from './lib/auth-flow.mjs';
+import { autoLogin, sessionProblem, dismissPopups, isLoginUrl } from './lib/auth-flow.mjs';
 import { ensureOcr } from './lib/ocr.mjs';
 import { startLive } from './lib/live.mjs';
 import { callAI } from './lib/ai.mjs';
@@ -128,15 +128,25 @@ let stopFlag = false;
 let paused = false;
 let variant = 0;
 let answeredSet = new Set();   // 已经填好的题下标：暂停再继续时从断点接上
+let unsureSet = new Set();     // 填了但平台没确认保存的题：补答时优先重新保存
+let activeCtx = null;          // 当前浏览器上下文：中途掉登录态时要拿它重存快照
+let activeOcr = null;          // 本进程的 OCR 句柄：重登时复用
+const aiCtls = new Set();      // 在途的模型请求：停止/暂停/重答要能立刻掐断
+function abortAI() {
+  for (const c of Array.from(aiCtls)) { try { c.abort(); } catch (e) {} }
+  aiCtls.clear();
+}
 function onCmd(m) {
   const cmd = String((m && m.cmd) || '');
   rec.say('收到指令 ' + cmd, 'cmd');
   if (cmd === 'reanswer') {
     variant += 1;
     restartFlag = true;
+    abortAI();
     if (S.phase === 'answering') submitAfter = false;
   } else if (cmd === 'pause') {
     paused = true;
+    abortAI();
     emit({ paused: true });
   } else if (cmd === 'resume') {
     paused = false;
@@ -146,6 +156,7 @@ function onCmd(m) {
     if (S.phase === 'answering') submitAfter = true;
   } else if (cmd === 'stop') {
     stopFlag = true;
+    abortAI();
   }
 }
 
@@ -169,25 +180,31 @@ async function waitPaced(ms) {
 }
 
 // 只看每题填没填，不解题干——给界面报「还有几题没答」
+// 读不到时返回 null：null 和「一题没漏」必须分开，否则交卷前会把空卷当成已答满
 async function scanFilled(page) {
-  const rows = await page.evaluate(() => {
-    const out = [];
-    for (const el of Array.from(document.querySelectorAll('[id^="topic-tab-"]'))) {
-      const m = /(\d+)$/.exec(el.id || '');
-      if (!m) continue;
-      const idx = Number(m[1]);
-      const head = document.getElementById('topic-head-' + idx);
-      const picked = el.querySelectorAll('input[type=radio]:checked,input[type=checkbox]:checked').length;
-      const ta = el.querySelector('textarea[name=answer]');
-      const text = ta ? String(ta.value || '').trim() : '';
-      out.push({ idx, filled: picked > 0 || !!text, picked, len: text.length });
-    }
-    return out.sort((a, b) => a.idx - b.idx);
-  }).catch(() => []);
+  let rows = null;
+  try {
+    rows = await page.evaluate(() => {
+      const out = [];
+      for (const el of Array.from(document.querySelectorAll('[id^="topic-tab-"]'))) {
+        const m = /(\d+)$/.exec(el.id || '');
+        if (!m) continue;
+        const idx = Number(m[1]);
+        const picked = el.querySelectorAll('input[type=radio]:checked,input[type=checkbox]:checked').length;
+        const ta = el.querySelector('textarea[name=answer]');
+        const text = ta ? String(ta.value || '').trim() : '';
+        out.push({ idx, filled: picked > 0 || !!text, picked, len: text.length });
+      }
+      return out.sort((a, b) => a.idx - b.idx);
+    });
+  } catch (e) {
+    rows = null;
+  }
   return rows;
 }
 
 function pendingOf(rows) {
+  if (!Array.isArray(rows)) return [];
   return rows.filter((r) => !r.filled).map((r) => r.idx + 1);
 }
 
@@ -309,6 +326,31 @@ async function ensurePage(page, what) {
   return await recoverExamPage(page);
 }
 
+// 中途掉登录态：用下发的账号密码重登一次，再回考试页接着答
+async function relogin(page, why) {
+  const auth = (BOOT && BOOT.auth) || {};
+  if (!auth.user || !auth.pass) return false;
+  rec.say('登录态失效' + (why ? '（' + why + '）' : '') + '，重新登录', 'warn');
+  const r = await autoLogin(page, {
+    origin: site.origin,
+    user: auth.user,
+    pass: auth.pass,
+    ocr: activeOcr || { ok: false },
+    log: (m) => rec.say(m, 'login'),
+    schoolId: auth.school || '',
+    manualMs: 120000,
+  }).catch((e) => ({ ok: false, message: String((e && e.message) || e) }));
+  if (!r || !r.ok) {
+    rec.say('重新登录失败：' + ((r && r.message) || '未知原因'), 'error');
+    return false;
+  }
+  if (activeCtx) { try { await saveState(profile, await activeCtx.storageState()); } catch (e) {} }
+  await page.goto(examUrl || page.url(), { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+  await sleep(1200);
+  await dismissPopups(page).catch(() => {});
+  return true;
+}
+
 // —— 窗口 ——
 function resetPlacement(userDataDir) {
   try {
@@ -359,10 +401,14 @@ async function dumpQuestions(page) {
       const answerId = ((el.querySelector('input[name=answerId]') || {}).value || '').trim();
       const head = document.getElementById('topic-head-' + idx);
       const picked = Array.from(el.querySelectorAll('input[type=radio]:checked,input[type=checkbox]:checked')).map((i) => String(i.value || '').toUpperCase());
+      // 多选题的真实特征是多选框，比读“多选”两个字可靠（也有写“多项选择”的）
+      const multiBox = !!el.querySelector('.list input[type=checkbox]');
+      const type = typeText || TYPE[dataType] || (options.length ? (multiBox ? '多选' : '单选') : '简答');
       items.push({
         idx,
         answerId,
-        type: typeText || TYPE[dataType] || (options.length ? '单选' : '简答'),
+        type,
+        multi: multiBox || dataType === '2' || /多选|多项/.test(type),
         score: (scoreText.match(/(\d+(?:\.\d+)?)/) || [])[1] || '',
         stem,
         options,
@@ -462,6 +508,7 @@ async function isFilled(page, idx) {
   }, idx).catch(() => false);
 }
 
+// 三态：ok 为 true 平台点亮题号；false 明确没存上；null 读不到（页面在跳、被弹层挡）
 async function saveCurrent(page, idx) {
   let clicked = false;
   try {
@@ -482,18 +529,32 @@ async function saveCurrent(page, idx) {
     // 提交会触发跳转，evaluate 被打断是正常的
     clicked = true;
   }
-  if (!clicked) return false;
+  if (!clicked) return { ok: false, reason: 'no-button' };
   await sleep(Math.round(rand(900, 1700)));
   await page.waitForLoadState('domcontentloaded', { timeout: 12000 }).catch(() => {});
   // 断网时点保存会落在浏览器的错误页上：等网络回来重开，这一题算没存上
   if (await pageDead(page)) {
     await ensurePage(page, '保存答案');
-    return false;
+    return { ok: false, reason: 'dead' };
   }
-  return await page.evaluate((i) => {
+  const state = await page.evaluate((i) => {
     const h = document.getElementById('topic-head-' + i);
-    return !!(h && /\bok\b/.test(h.className));
-  }, idx).catch(() => false);
+    if (!h) return null;
+    return /\bok\b/.test(h.className);
+  }, idx).catch(() => undefined);
+  if (state === undefined) return { ok: null, reason: 'read-failed' };
+  if (state === null) return { ok: null, reason: 'no-head' };
+  return state ? { ok: true } : { ok: false, reason: 'not-marked' };
+}
+
+// 交卷后的回顾页仍保留全部 topic-tab，不能只看题目数；
+// 没有倒计时也没有“下一题”，且正文明确写着已交卷，才算真的交上了。
+// 这里不认“成绩/得分”这种单字：正常答题页的抬头也常带这两个字。
+const SUBMITTED_TEXT = /已交卷|交卷成功|已提交|考试回顾|不可继续答题|查看成绩|查看试卷|已完成|待批阅/;
+function submittedState(s) {
+  if (!s) return false;
+  if ((Number(s.topics) || 0) === 0) return true;
+  return !s.timer && !s.next && SUBMITTED_TEXT.test(String(s.text || ''));
 }
 
 async function submitPaper(page) {
@@ -548,10 +609,12 @@ async function submitPaper(page) {
     url: location.href,
     text: String(document.body && document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 1200),
     topics: document.querySelectorAll('[id^="topic-tab-"]').length,
-  })).catch(() => ({ url: '', text: '', topics: 0 }));
+    timer: !!document.querySelector('#count-down'),
+    next: !!document.querySelector('.next_exam'),
+  })).catch(() => ({ url: '', text: '', topics: 0, timer: false, next: false }));
   rec.save('after-submit.html', await page.content().catch(() => ''));
   await rec.shot(page, 'submitted');
-  const done = state.topics === 0 || /成绩|得分|交卷成功|已提交|已完成|待批阅/.test(state.text);
+  const done = submittedState(state);
   const score = scoreOf(state.text);
   rec.say('交卷后：' + (state.url || '').replace(site.origin, '') + (done ? '（已离开答题页）' : '（仍在答题页，需人工确认）') + (score ? '，成绩 ' + score : '，成绩未给出'));
   emit({ phase: done ? 'submitted' : 'review', submitted: done, timer: '', score });
@@ -562,9 +625,12 @@ async function submitPaper(page) {
 // 交卷后的分数：平台多数要等批阅，能读到就先读
 function scoreOf(text) {
   const t = String(text || '');
-  const m = t.match(/(?:成绩|得分|分数)\s*[:：]?\s*(\d+(?:\.\d+)?)/);
-  if (m) return m[1];
-  return '';
+  // 限定 0 到 150 分，避免把“成绩查询时间：2026”这类日期读成分数
+  const m = t.match(/(?:成绩|得分)\s*[:：]?\s*(\d{1,3}(?:\.\d+)?)\s*分?/);
+  if (!m) return '';
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n < 0 || n > 150) return '';
+  return m[1];
 }
 
 // —— 单题：问模型 + 填进去 ——
@@ -591,19 +657,33 @@ function cleanThink(text) {
 }
 
 function lettersOf(text, q) {
-  const up = String(text || '').toUpperCase().trim();
+  const raw = String(text || '').toUpperCase();
   const max = (q.options || []).length || 4;
+  const multi = q.multi === true || /多选|多项/.test(q.type || '');
   const has = (k) => k.charCodeAt(0) - 65 < max;
   const out = [];
   const push = (k) => { if (has(k) && out.indexOf(k) < 0) out.push(k); };
-  if (/^[A-H]{1,8}$/.test(up)) { for (const ch of up) push(ch); }
-  else {
-    const m = up.match(/\b([A-H]{1,8})\b/);
-    if (m) for (const ch of m[1]) push(ch);
-    else for (const mm of up.matchAll(/(?:答案|选项|选择|选)\s*[:：]?\s*([A-H])/g)) push(mm[1]);
+  const finish = () => {
+    out.sort();
+    return multi ? out : out.slice(0, 1);
+  };
+  // 判断题：模型常回“正确/错误”，先映射成 A/B
+  const judge = raw.trim().replace(/[。.!！\s]/g, '');
+  if (/判断/.test(q.type || '')) {
+    if (/^(正确|对|是|√|Y|YES|TRUE|T)$/.test(judge)) return ['A'];
+    if (/^(错误|错|否|×|X|N|NO|FALSE|F)$/.test(judge)) return ['B'];
   }
-  out.sort();
-  return /多选/.test(q.type || '') ? out : out.slice(0, 1);
+  // A、B、D 与 A B D 和 ABD 统一成连写再解析，别只认最后一种
+  const compact = raw.replace(/[\s、,，;；和及与\/|·。.]+/g, '');
+  if (/^[A-H]{1,8}$/.test(compact)) { for (const ch of compact) push(ch); return finish(); }
+  const m = raw.match(/(?:答案|选项|选择|选)\s*[:：]?\s*([A-H](?:\s*[、,，\s]?[A-H]){0,7})/);
+  if (m) for (const ch of m[1].replace(/[^A-H]/g, '')) push(ch);
+  if (!out.length) {
+    const m2 = raw.match(/\b([A-H]{1,8})\b/);
+    if (m2) for (const ch of m2[1]) push(ch);
+  }
+  if (!out.length) for (const mm of raw.matchAll(/\b([A-H])\b/g)) push(mm[1]);
+  return finish();
 }
 
 function aiErrorText(r) {
@@ -630,32 +710,57 @@ async function askAI(q, v, strict) {
     total: S.total,
     index: q.idx + 1,
   });
-  const r = await callAI({
-    format: ai.format,
-    baseUrl: ai.baseUrl,
-    model: ai.model,
-    key: ai.key,
-    system: systemPrompt({ style: ai.style }),
-    user: strict ? base + '\n只回复选项字母，不要写别的，例如：B' : base,
-    temperature: Math.min(1.2, (Number(ai.temperature) || 0.72) + (v > 0 ? 0.08 * v : 0)),
-    maxTokens: Number(ai.maxTokens) || 1800,
-    timeoutMs: Number(ai.timeoutMs) || 90000,
-  });
-  if (!r.ok) rec.say('第 ' + (q.idx + 1) + ' 题模型调用失败：' + aiErrorText(r), 'error');
-  return r;
+  // 按题型给预算：选择题只要一行字母加一句依据，给 1800 token 只会让模型写废话
+  const isChoice = (q.options || []).length > 0;
+  const isFill = !isChoice && /填空/.test(q.type || '');
+  const maxTokens = isChoice ? 128 : isFill ? 400 : 1400;
+  const left = Number(S.minutesLeft) || 0;
+  let timeoutMs = isChoice ? 25000 : isFill ? 40000 : 90000;
+  // 只剩几分钟时不能再等一个长超时
+  if (left && left <= 3) timeoutMs = Math.min(timeoutMs, 25000);
+  const ctrl = new AbortController();
+  aiCtls.add(ctrl);
+  try {
+    const r = await callAI({
+      format: ai.format,
+      baseUrl: ai.baseUrl,
+      model: ai.model,
+      key: ai.key,
+      system: systemPrompt({ style: ai.style }),
+      user: strict ? base + '\n只回复选项字母，不要写别的，例如：B' : base,
+      temperature: Math.min(1.2, (Number(ai.temperature) || 0.72) + (v > 0 ? 0.08 * v : 0)),
+      maxTokens,
+      timeoutMs,
+      signal: ctrl.signal,
+    });
+    if (!r.ok && r.reason !== 'aborted') rec.say('第 ' + (q.idx + 1) + ' 题模型调用失败：' + aiErrorText(r), 'error');
+    return r;
+  } finally {
+    aiCtls.delete(ctrl);
+  }
 }
 
-async function answerOne(page, q, v) {
+async function answerOne(page, q, v, pre) {
   const started = Date.now();
   await waitWhilePaused();
+  // 掉登录态：先重登再答，否则后面每个点击都会失败
+  if (isLoginUrl(page.url())) {
+    const back = await relogin(page, '作答中');
+    if (!back) return { ok: false, reason: 'login' };
+  }
   // 上一题保存时如果断过网，这里先把页面救回来
   if (await pageDead(page)) await ensurePage(page, '继续作答');
   await goToQuestion(page, q.idx);
   emit({ current: q.idx + 1, typing: 0 });
 
   // 先问模型，再动手：模型失败就跳过，不乱点
-  let r = await askAI(q, v);
-  if (!r.ok) return { ok: false, reason: 'ai' };
+  // 停顿期间预取的结果直接拿来用，省掉一次往返
+  let r = pre ? await pre.catch(() => null) : null;
+  if (!r || (!r.ok && r.reason !== 'aborted')) r = await askAI(q, v);
+  if (!r.ok) {
+    if (r.reason === 'aborted' || stopFlag || restartFlag) return { ok: true, skipped: true };
+    return { ok: false, reason: 'ai' };
+  }
 
   if (q.options && q.options.length) {
     let sp = splitHead(r.text);
@@ -664,6 +769,7 @@ async function answerOne(page, q, v) {
       // 模型答成了正文：再问一次，只要字母
       rec.say('第 ' + (q.idx + 1) + ' 题回复不是字母，再问一次');
       r = await askAI(q, v, true);
+      if (!r.ok && (r.reason === 'aborted' || stopFlag || restartFlag)) return { ok: true, skipped: true };
       if (r.ok) { sp = splitHead(r.text); letters = lettersOf(sp.head || r.text, q); }
     }
     if (!letters.length) {
@@ -687,10 +793,17 @@ async function answerOne(page, q, v) {
     await waitWhilePaused();
     if (restartFlag || stopFlag) return { ok: true, skipped: true };
     let saved = await saveCurrent(page, q.idx);
-    if (!saved) saved = await isFilled(page, q.idx);   // 有的平台保存后不点亮题号
-    if (!saved) {
-      rec.say('第 ' + (q.idx + 1) + ' 题保存状态没确认，稍后再补', 'warn');
-      return { ok: false, reason: 'save' };
+    if (!saved.ok) {
+      const filled = await isFilled(page, q.idx);
+      if (!filled) {
+        rec.say('第 ' + (q.idx + 1) + ' 题没保存上，稍后补答', 'warn');
+        return { ok: false, reason: 'save' };
+      }
+      // 页面有值但平台没确认：先算已答，补答轮会再核对一次保存
+      unsureSet.add(q.idx);
+      rec.say('第 ' + (q.idx + 1) + ' 题保存状态没确认，稍后核对', 'warn');
+    } else {
+      unsureSet.delete(q.idx);
     }
     await dismissPopups(page).catch(() => {});
     emit({ done: S.done + 1 });
@@ -728,10 +841,16 @@ async function answerOne(page, q, v) {
   const filled = await page.inputValue(box).catch(() => '');
   rec.say('第 ' + (q.idx + 1) + ' 题写入 ' + filled.length + ' 字');
   let saved = await saveCurrent(page, q.idx);
-  if (!saved) saved = await isFilled(page, q.idx);
-  if (!saved) {
-    rec.say('第 ' + (q.idx + 1) + ' 题保存状态没确认，稍后再补', 'warn');
-    return { ok: false, reason: 'save' };
+  if (!saved.ok) {
+    const onPage = await isFilled(page, q.idx);
+    if (!onPage) {
+      rec.say('第 ' + (q.idx + 1) + ' 题没保存上，稍后补答', 'warn');
+      return { ok: false, reason: 'save' };
+    }
+    unsureSet.add(q.idx);
+    rec.say('第 ' + (q.idx + 1) + ' 题保存状态没确认，稍后核对', 'warn');
+  } else {
+    unsureSet.delete(q.idx);
   }
   await dismissPopups(page).catch(() => {});
   if (!isFill) emit({ lastAnswer: { index: q.idx + 1, type: q.type, kind: 'essay', text: '', saved: true, at: Date.now() } });
@@ -741,17 +860,38 @@ async function answerOne(page, q, v) {
 
 async function answerAll(page, questions) {
   answeredSet = new Set();
+  unsureSet = new Set();
   S.done = 0;
   // 中途退出过、或者断网重开回来的：页面上已经有答案的题不再重问，也不覆盖
   if (!variant) {
     const rows = await scanFilled(page);
-    for (const r of rows) if (r.filled) answeredSet.add(r.idx);
+    if (rows) for (const r of rows) if (r.filled) answeredSet.add(r.idx);
     if (answeredSet.size) {
       S.done = answeredSet.size;
       rec.say('接着上次的进度：' + answeredSet.size + ' 题已有答案，从剩下的往下答');
     }
   }
   emit({ phase: 'answering', total: questions.length, done: answeredSet.size, pending: [] });
+
+  // 停顿那十几秒里顺手把后面两题先问了，轮到它时直接用，整卷能省掉一半等待
+  const aiCache = new Map();
+  const cacheKey = (q) => q.idx + ':' + variant;
+  const prefetch = (q) => {
+    if (!q) return;
+    const isChoice = (q.options || []).length > 0;
+    if (!isChoice && !/填空/.test(q.type || '')) return;   // 简答生成长，不预取
+    if (answeredSet.has(q.idx)) return;
+    const k = cacheKey(q);
+    if (aiCache.has(k)) return;
+    aiCache.set(k, askAI(q, variant).catch(() => null));
+    if (aiCache.size > 4) { const first = aiCache.keys().next().value; aiCache.delete(first); }
+  };
+  const takeAI = (q) => {
+    const k = cacheKey(q);
+    const p = aiCache.get(k) || null;
+    if (p) aiCache.delete(k);
+    return p;
+  };
   for (let i = 0; i < questions.length; i++) {
     await waitWhilePaused();
     if (stopFlag) break;
@@ -759,6 +899,8 @@ async function answerAll(page, questions) {
       restartFlag = false;
       i = -1;
       answeredSet = new Set();
+      unsureSet = new Set();
+      aiCache.clear();
       S.done = 0;
       emit({ done: 0, pending: [], lastAnswer: null, typing: 0, waitUntil: 0 });
       rec.say('按要求重新作答，第 ' + variant + ' 轮');
@@ -767,8 +909,11 @@ async function answerAll(page, questions) {
     if (submitFlag && !submitAfter) break;
     const q = questions[i];
     if (answeredSet.has(q.idx)) continue;
+    // 先把后面两题的请求发出去，当前题的节奏不受影响
+    prefetch(questions[i + 1]);
+    prefetch(questions[i + 2]);
     try {
-      const r = await answerOne(page, q, variant);
+      const r = await answerOne(page, q, variant, takeAI(q));
       if (r.ok) answeredSet.add(q.idx);
       else rec.say('第 ' + (q.idx + 1) + ' 题跳过：' + r.reason, 'warn');
     } catch (e) {
@@ -778,24 +923,43 @@ async function answerAll(page, questions) {
     if (submitAfter) { submitAfter = false; break; }
   }
 
-  // 补答：模型偶发失败、页面没跟上都会漏题，走完一轮把没答上的再补一遍
+  // 补答一：没答上的、以及保存没确认的。页面里已经有值只是没保存的，先补一次保存
   for (let round = 0; round < 2 && !stopFlag && !paused; round++) {
-    const left = questions.filter((q) => !answeredSet.has(q.idx));
+    const rows = await scanFilled(page);
+    const left = questions.filter((q) => {
+      if (!answeredSet.has(q.idx) || unsureSet.has(q.idx)) return true;
+      if (!rows) return false;
+      const row = rows.find((x) => x.idx === q.idx);
+      return !row || !row.filled;
+    });
     if (!left.length) break;
-    rec.say('还有 ' + left.length + ' 题没答上，补第 ' + (round + 1) + ' 轮');
+    rec.say('还有 ' + left.length + ' 题要补，第 ' + (round + 1) + ' 轮');
     for (const q of left) {
       await waitWhilePaused();
-      if (stopFlag) break;
+      if (stopFlag || restartFlag) break;
+      const row = rows && rows.find((x) => x.idx === q.idx);
       try {
-        const r = await answerOne(page, q, variant + 1);
-        if (r.ok) answeredSet.add(q.idx);
-      } catch (e) {}
+        // 只差一次保存：补按保存，别重问模型覆盖已经写好的答案
+        if (unsureSet.has(q.idx) && row && row.filled) {
+          await goToQuestion(page, q.idx);
+          const sv = await saveCurrent(page, q.idx);
+          if (sv.ok) { unsureSet.delete(q.idx); answeredSet.add(q.idx); continue; }
+        }
+        const r = await answerOne(page, q, variant + 1, null);
+        if (r.ok) { answeredSet.add(q.idx); if (!r.skipped) unsureSet.delete(q.idx); }
+      } catch (e) {
+        rec.say('第 ' + (q.idx + 1) + ' 题补答异常：' + ((e && e.message) || e), 'warn');
+      }
     }
   }
 
-  // 以页面实际填没填为准：断网重开、保存没确认都可能留下空格，这里再补两轮
+  // 补答二：以页面实际填没填为准，断网重开、保存没确认都可能留下空格
   for (let round = 0; round < 2 && !stopFlag && !paused; round++) {
     const rows = await scanFilled(page);
+    if (!rows) {
+      rec.say('读不到答题状态，补答跳过', 'warn');
+      break;
+    }
     const miss = rows.filter((r) => !r.filled);
     if (!miss.length) break;
     rec.say('页面上还有 ' + miss.length + ' 题空着，再补一遍');
@@ -805,7 +969,7 @@ async function answerAll(page, questions) {
       const q = questions.find((x) => x.idx === r.idx);
       if (!q) continue;
       try {
-        const rr = await answerOne(page, q, variant + 1);
+        const rr = await answerOne(page, q, variant + 1, null);
         if (rr.ok) answeredSet.add(q.idx);
       } catch (e) {
         rec.say('第 ' + (q.idx + 1) + ' 题补答异常：' + ((e && e.message) || e), 'warn');
@@ -814,7 +978,7 @@ async function answerAll(page, questions) {
   }
 
   const rows = await scanFilled(page);
-  emit({ pending: pendingOf(rows), done: rows.filter((r) => r.filled).length });
+  if (rows) emit({ pending: pendingOf(rows), done: rows.filter((r) => r.filled).length });
 }
 
 // 剩余时间（分钟）：页面写的是「4 时 57 分 50 秒」，换算成分钟给模型做篇幅参考
@@ -832,10 +996,12 @@ async function readMinutesLeft(page) {
 
 async function main() {
   const ocr = process.env.CDCAS_OCR === '0' ? { ok: false } : await ensureOcr({ waitMs: 15000 }).catch(() => ({ ok: false }));
+  activeOcr = ocr;
   resetPlacement(profileDir(profile));
   // 和刷课一样不显示浏览器窗口：画面走预览，操作走软件里的按钮，桌面上不留窗口
   const hiddenWin = process.env.CDCAS_HIDDEN !== '0';
   const ctx = await chromium.launchPersistentContext(profileDir(profile), chromeLaunch({ hidden: hiddenWin, viewport: null }));
+  activeCtx = ctx;
   const page = ctx.pages()[0] || (await ctx.newPage());
   page.setDefaultTimeout(30000);
   page.on('dialog', async (d) => { rec.ev('dialog', { text: d.message().slice(0, 200) }); await d.accept().catch(() => {}); });
@@ -915,10 +1081,15 @@ async function main() {
       text: t.slice(0, 1200),
       topics: document.querySelectorAll('[id^="topic-tab-"]').length,
       start: !!document.querySelector('#start-btn,a.start-exam,a[href*="/user/exam/start"]'),
+      timer: !!document.querySelector('#count-down'),
+      next: !!document.querySelector('.next_exam'),
     };
-  }).catch(() => ({ text: '', topics: 0, start: false }));
+  }).catch(() => ({ text: '', topics: 0, start: false, timer: false, next: false }));
 
-  if (!hasTopics && /已完成|已交卷|已阅卷|已结束|查看成绩|待批阅|考试回顾|查看试卷|已提交/.test(guard.text)) {
+  const closedText = /已完成|已交卷|已阅卷|已结束|查看成绩|待批阅|考试回顾|查看试卷|已提交|不可继续答题/.test(guard.text);
+  // 回顾页也会保留题目 tab：没有倒计时、没有“下一题”就说明已经交过卷了
+  const reviewPage = guard.topics > 0 && !guard.timer && !guard.next && closedText;
+  if ((!hasTopics && closedText) || reviewPage) {
     rec.say('这场考试已经交过卷了，不再进入');
     emit({ phase: 'done-already', error: '这场考试已经完成' });
     sendIpc({ t: 'exam-done', submitted: true, already: true });
@@ -981,6 +1152,12 @@ async function main() {
   await waitWhilePaused();
   if (await pageDead(page)) await ensurePage(page, '交卷前');
   const rows0 = await scanFilled(page);
+  if (!rows0) {
+    // 读不到状态就不能判断有没有漏题，宁可停在这里让人看，也不交空卷
+    rec.say('读不到答题状态，先不交卷', 'error');
+    emit({ phase: 'review', error: '读不到答题状态，已暂停交卷' });
+    return idleLoop(page);
+  }
   const miss0 = pendingOf(rows0);
   emit({ pending: miss0, done: rows0.filter((r) => r.filled).length });
 
@@ -1017,6 +1194,12 @@ async function idleLoop(page) {
     await sleep(4000);
     if (stopFlag) { rec.say('收到停止指令，窗口保留'); break; }
     if (page.isClosed()) { rec.say('页面已关闭', 'close'); break; }
+    // 掉登录态：考试页会跳登录，先重登再回考试页，否则怎么点都没反应
+    if (isLoginUrl(page.url())) {
+      rec.say('检测到登录页，尝试重新登录', 'warn');
+      await relogin(page, '空闲中');
+      continue;
+    }
     // 闲着也断网：等回来再回考试页，别让窗口一直停在错误页
     if (await pageDead(page)) {
       if (await ensurePage(page, '考试窗口')) rec.say('断网后已回到考试页', 'beat');
@@ -1039,6 +1222,7 @@ async function idleLoop(page) {
     const st = await page.evaluate(() => ({
       topics: document.querySelectorAll('[id^="topic-tab-"]').length,
       timer: (document.querySelector('#count-down') || {}).textContent || '',
+      next: !!document.querySelector('.next_exam'),
       text: String(document.body && document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 400),
     })).catch(() => null);
     if (!st) continue;
@@ -1046,9 +1230,10 @@ async function idleLoop(page) {
     // 答题区还在：隔一会儿同步一次漏题情况（手改的答案也算数）
     if (st.topics > 0 && quiet % 4 === 0) {
       const rows = await scanFilled(page);
-      emit({ pending: pendingOf(rows), done: rows.filter((r) => r.filled).length, paused });
+      if (rows) emit({ pending: pendingOf(rows), done: rows.filter((r) => r.filled).length, paused });
     }
-    if (st.topics === 0 && !S.submitted && /成绩|得分|交卷|已完成|待批阅/.test(st.text)) {
+    // 交卷后的回顾页仍留着题目 tab，所以不能只看 topics === 0
+    if (!S.submitted && submittedState(st) && SUBMITTED_TEXT.test(st.text)) {
       const score = scoreOf(st.text);
       rec.say('检测到已交卷' + (score ? '，成绩 ' + score : ''));
       emit({ phase: 'submitted', submitted: true, score });

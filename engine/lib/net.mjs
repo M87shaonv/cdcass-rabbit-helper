@@ -21,6 +21,8 @@ const REDIRECT = new Set([301, 302, 303, 307, 308]);
 const relaxedHosts = new Set();
 // HTTPS 连不上的域名：才允许回退明文 HTTP
 const httpHosts = new Set();
+// 拒绝把 POST 降级到 HTTP 的域名：只记一次日志，别每次请求都刷屏
+const noDowngradeLogged = new Set();
 // 证书/握手类的错误：先放宽校验，不要急着降级到明文
 const TLS_ERR_RE = /CERT|certificate|self.signed|altname|UNABLE_TO_VERIFY|ERR_TLS|EPROTO|SSL/i;
 
@@ -163,7 +165,8 @@ function once(url, method, body, opts) {
 // 没有快照（从未登录过）时 hasCookies 为 false，调用方应该走一次 HTTP 登录。
 export async function openSession(profile, origin) {
   // 传输优先 HTTPS：origin 写成 http 的也先按 https 打，连不上再回退
-  const base = /^http:\/\//i.test(origin) ? origin.replace(/^http:/i, 'https:') : origin;
+  const originIsHttp = /^http:\/\//i.test(origin);
+  const base = originIsHttp ? origin.replace(/^http:/i, 'https:') : origin;
   // 没有快照时也要能保存：一次成功的 HTTP 登录就靠这里把新会话写回去
   const state = (await loadState(profile)) || { cookies: [], origins: [] };
   const cookies = Array.isArray(state.cookies) ? state.cookies.slice() : [];
@@ -190,8 +193,10 @@ export async function openSession(profile, origin) {
           relaxedHosts.add(host);
           r = await once(url, method, body, Object.assign({ cookies, origin: base }, opts, { insecure: true }));
         }
-        // HTTPS 整体连不上（握手/端口不通）才回退 HTTP；证书问题到这里已经处理过，不会再降级
-        if (!r.status && url.startsWith('https:') && !httpHosts.has(host)) {
+        // HTTPS 整体连不上（握手/端口不通）才回退 HTTP。只有 GET、或者站点本身就配成 http
+        // 的才降级；从 https 掉到 http 的 POST 等于把密码和 cookie 明文发出去，宁可失败。
+        const canDowngrade = method === 'GET' || originIsHttp;
+        if (!r.status && url.startsWith('https:') && !httpHosts.has(host) && canDowngrade) {
           const alt = url.replace(/^https:/i, 'http:');
           const r2 = await once(alt, method, body, Object.assign({ cookies, origin: base }, opts, { insecure: true }));
           if (r2.status) {
@@ -199,6 +204,11 @@ export async function openSession(profile, origin) {
             url = alt;
             r = r2;
             console.log('[net] ' + host + ' 的 HTTPS 不可用，已回退 HTTP');
+          }
+        } else if (!r.status && url.startsWith('https:') && !canDowngrade) {
+          if (!noDowngradeLogged.has(host)) {
+            noDowngradeLogged.add(host);
+            console.log('[net] ' + host + ' 的 HTTPS 不可用，POST 不降级');
           }
         }
         if (r.headers && r.headers['set-cookie']) {

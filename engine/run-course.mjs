@@ -171,9 +171,47 @@ page.on('request', (req) => {
 // 自动化动作计数：界面「自动登录 / 自动下一节 / 自动验证码 / 自动模拟」直接读它
 const autoStats = { login: 0, next: 0, code: 0, sim: 0 };
 let lastStatus = null;
+// 状态文件不再每 2 秒全量重写：状态种类变了立刻写，纯进度最多 12 秒一次。
+// 主进程每秒 stat 一次目录，写法太勤会让长时间挂机一直有磁盘和 CPU 抖动。
+let statusTimer = null;
+let statusWrittenAt = 0;
+let statusWrittenKind = '';
+const TERMINAL_STATES = new Set(['idle', 'done', 'error', 'stopped']);
+function statusKindOf(s) {
+  const n = s.node || null;
+  return [
+    s.state || '', s.message || '', s.allDone ? 1 : 0, s.stopped ? 1 : 0,
+    (s.course && s.course.courseId) || '',
+    (s.plan && s.plan.index) || '',
+    // 换节、暂停、弹验证码都要立刻反映到界面，不能等 12 秒
+    (n && (n.nodeId || n.index)) || '',
+    n && n.paused ? 'p' : '',
+    n && n.captcha ? 'c' : '',
+  ].join('|');
+}
+function flushStatus() {
+  if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+  if (!lastStatus) return;
+  lastStatus.updatedAt = new Date().toISOString();
+  lastStatus.auto = Object.assign({}, autoStats);
+  try { fs.writeFileSync(statusFile, JSON.stringify(lastStatus, null, 2)); } catch (e) {}
+  statusWrittenAt = Date.now();
+  statusWrittenKind = statusKindOf(lastStatus);
+}
+function queueStatus() {
+  if (!lastStatus) return;
+  const now = Date.now();
+  const changed = statusKindOf(lastStatus) !== statusWrittenKind;
+  const gap = changed ? 800 : 12000;
+  // 收尾状态（停止/完成/出错）必须当场落盘：写完进程可能就退出了，定时器等不到
+  if (TERMINAL_STATES.has(lastStatus.state) || now - statusWrittenAt >= gap) { flushStatus(); return; }
+  if (statusTimer) return;
+  statusTimer = setTimeout(() => { statusTimer = null; flushStatus(); }, gap - (now - statusWrittenAt));
+  statusTimer.unref && statusTimer.unref();
+}
 const writeStatus = (obj) => {
   lastStatus = Object.assign({ updatedAt: new Date().toISOString(), profile: profileName }, obj, { auto: Object.assign({}, autoStats) });
-  try { fs.writeFileSync(statusFile, JSON.stringify(lastStatus, null, 2)); } catch (e) {}
+  queueStatus();
 };
 // 计数变了就立刻重写一次状态文件，界面不用等下一轮播放刷新
 function bumpAuto(k) {
@@ -181,7 +219,7 @@ function bumpAuto(k) {
   autoStats[k] += 1;
   if (!lastStatus) return;
   lastStatus.auto = Object.assign({}, autoStats);
-  try { fs.writeFileSync(statusFile, JSON.stringify(lastStatus, null, 2)); } catch (e) {}
+  flushStatus();
 }
 
 // —— 学习记录实时快照 ——
@@ -274,7 +312,7 @@ async function persistSession(force) {
   try {
     const st = await ctx.storageState();
     const how = await saveState(profileName, st);
-    log('会话快照已更新' + (how === 'enc' ? '（加密）' : '（未加密：主程序未运行）'));
+    log(how === 'enc' ? '会话快照已更新（加密）' : how === 'plain' ? '会话快照已更新（明文，仅调试）' : '会话快照没有存上：加密服务不可用');
   } catch (e) { log('会话快照保存失败：' + (e && e.message || e)); }
 }
 
@@ -612,7 +650,7 @@ async function startPlayback(pos, muted) {
     if (sink && sink.ac && sink.ac.state === 'suspended') { try { await sink.ac.resume(); } catch (e) {} }
 
     try { v.muted = !!m; } catch (e) {}
-    try { v.volume = 0; } catch (e) {}
+    try { v.volume = m ? 0 : 1; } catch (e) {}
     if (p > 1) { try { v.currentTime = p; } catch (e) {} }
     try { v.play().catch(() => {}); } catch (e) {}
     return { ok: true, t: v.currentTime, d: v.duration, paused: v.paused, sink: !!sink };
@@ -774,6 +812,8 @@ async function playNode(course, item, planInfo, ocr) {
     const t0 = Date.now();
     let lastResumeAt = Date.now();
     let capTried = 0;
+    let capSpent = 0;            // 本节累计识别次数：换图再议会一直涨，必须有个上限
+    let capStartAt = 0;          // 本节第一次遇到验证码的时间
     let capHinted = false;
     let lastSig = '';
     let lastLog = 0;
@@ -857,6 +897,14 @@ async function playNode(course, item, planInfo, ocr) {
           }
         }
         if (solvable && ocr.ok) {
+          if (!capStartAt) capStartAt = Date.now();
+          capSpent += 1;
+          // 识别服务不健康时会无限换图，平台那边的验证码错误次数会一直涨。
+          // 每次进这一节给 12 次、8 分钟的预算，超了就跳过，下轮再来。
+          if (capSpent > 12 || Date.now() - capStartAt > 8 * 60 * 1000) {
+            log('本节验证码已识别 ' + capSpent + ' 次仍未通过，先跳过（下轮再补）');
+            return { ok: false, item: target, captcha: true };
+          }
           const solved = await solveCaptcha(page);
           capTried += 1;
           // 连着认不出：多半是识别服务本身不健康，当场重拉一次
@@ -885,6 +933,8 @@ async function playNode(course, item, planInfo, ocr) {
       }
       capTried = 0;
       capHinted = false;
+      capSpent = 0;      // 这一轮验证码过去了，预算重新算
+      capStartAt = 0;
       // 像人一样动一下：隔一分钟上下轻轻滚一小段、鼠标挪两下再滚回来，
       // 长时间鼠标一动不动太像脚本（改回原位，不影响播放器定位）
       if (st && Date.now() - lastSimAt > simNext) {
@@ -967,7 +1017,8 @@ async function playNode(course, item, planInfo, ocr) {
     const waitMs = Math.round(rand(1000, 3000));
     await sleep(waitMs);
     let fresh = null;
-    try { fresh = await fetchNodeRecord(page, course.courseId, target.nodeId, target.name); }
+    // 达标判定必须读最新的：不能吃到几秒前那份缓存
+    try { fresh = await fetchNodeRecord(page, course.courseId, target.nodeId, target.name, { fresh: true }); }
     catch (e) { log('查询学习记录失败：' + (e && e.message || e)); }
     if (fresh) {
       if (actual > 0 && !fresh.videoSeconds) fresh.videoSeconds = Math.round(actual);
@@ -1217,7 +1268,7 @@ try {
       for (let i = 0; i < 3 && !rec; i++) {
         if (stopping()) { stopped = true; break; }
         if (!(await waitOnline())) break;
-        try { rec = await fetchCourseRecord(page, course.courseId); }
+        try { rec = await fetchCourseRecord(page, course.courseId, { fresh: true }); }
         catch (e) {
           recErr = e;
           const msg = netErrorText(e).split('\n')[0].slice(0, 100);
@@ -1263,6 +1314,18 @@ try {
       netFails.delete(course.courseId);
       let items = rec.list;
       let sum = summarize(items);
+      // 空记录不等于学完了：首页显示有进度却读回空列表，多半是接口异常，重读一次再判断
+      if (!sum.total && Number(course.progress) > 0) {
+        log('《' + course.title + '》记录为空但首页进度 ' + course.progress + '%，重读一次');
+        const again = await fetchCourseRecord(page, course.courseId, { fresh: true }).catch(() => null);
+        if (again && again.list.length) { rec = again; items = again.list; sum = summarize(items); }
+        else {
+          log('《' + course.title + '》学习记录仍然读不到，本轮按未知处理');
+          recordState.set(course.courseId, { done: 0, total: 0, unknown: true });
+          writeStatus({ state: 'error', message: '《' + course.title + '》学习记录读不到，稍后重试', course: statusCourse(course) });
+          continue;
+        }
+      }
       recordState.set(course.courseId, { done: sum.done, total: sum.total });
       course.record = sum;
       course.recordProgress = sum.total ? Math.round((sum.done / sum.total) * 100) : 0;
@@ -1362,7 +1425,8 @@ try {
     if (stopped || needLogin || settingStop) break;
     // 只有"全部课程都达标"才值得再读一次列表；定向运行（单课/单节点/限量）不追问
     const todo0 = Array.from(recordState.values());
-    const allDone0 = todo0.length > 0 && todo0.every((s) => s.total === 0 || s.done >= s.total);
+    // 读不到记录的课（unknown）不能当成 0/0 达标，否则一次接口异常就被报成「全部完成」
+    const allDone0 = todo0.length > 0 && todo0.every((s) => !s.unknown && s.done >= s.total);
     if (!allDone0 || round >= 4 || onlyCourse || fromCourse || onlyNode || limit || planOnly) break;
     // 先把"已完成"落下去：界面立刻显示完成的小兔子，核对课程列表在后台做（几秒内结束）
     writeStatus({ state: 'done', courses, allDone: true, records: todo0 });
@@ -1387,7 +1451,7 @@ try {
       log('已停止');
     } else {
       const todo = Array.from(recordState.values());
-      const allDone = todo.length > 0 && todo.every((s) => s.total === 0 || s.done >= s.total);
+      const allDone = todo.length > 0 && todo.every((s) => !s.unknown && s.done >= s.total);
       log('结束。本次课程学习记录：' + (todo.length ? todo.map((s) => s.done + '/' + s.total).join(' | ') : '无'));
       writeStatus({ state: allDone ? 'done' : 'idle', courses, allDone, records: todo });
     }

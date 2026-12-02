@@ -216,7 +216,8 @@ $ErrorActionPreference = 'Continue'
 Add-Type -TypeDefinition @'
 ${CS}
 '@
-function Out([string]$s) { [Console]::Out.WriteLine($s); [Console]::Out.Flush() }
+function Out([string]$s) { if ($script:curId) { $s = "$($script:curId) $s" }; [Console]::Out.WriteLine($s); [Console]::Out.Flush() }
+$script:curId = ''
 $barMsg = [CdasWin.Native]::InitBar()
 if ($barMsg -ne 'ok') { Out ('warn taskbar ' + $barMsg) }
 $clients = @{}
@@ -302,7 +303,10 @@ while ($true) {
       $pending = $null
       if ($line -eq $null) { break }
       $line = $line.Trim()
-      if ($line -eq 'quit') { Out 'bye'; break }
+      # 命令前面带 #<序号>，回复原样带回来：一条命令超时后，晚到的回复不会顶掉下一条
+      $script:curId = ''
+      if ($line -match '^#([0-9]+) ') { $script:curId = $Matches[1]; $line = $line.Substring($Matches[1].Length + 2) }
+      if ($line -eq 'quit') { $script:curId = ''; Out 'bye'; break }
       if ($line.StartsWith('target ')) {
         $j = $null
         try { $j = $line.Substring(7) | ConvertFrom-Json } catch { $j = $null }
@@ -424,6 +428,7 @@ export function createCloak(opts = {}) {
   let child = null;
   let buf = '';
   let queue = [];
+  let seq = 0;
   let stopped = false;
   const clients = new Map();   // id -> { path, parent, pids }
 
@@ -434,9 +439,21 @@ export function createCloak(opts = {}) {
   function handleLine(line) {
     const t = line.trim();
     if (!t) return;
-    const head = queue.shift();
-    if (head) head.resolve(parseReply(t));
-    else if (t !== 'bye') log('cloak: ' + t);
+    // 回复带命令序号：只认对得上的那条，晚到的超时回复不会顶掉下一条命令
+    const m = /^(\d+) ([\s\S]*)$/.exec(t);
+    if (m) {
+      const id = Number(m[1]);
+      const at = queue.findIndex((x) => x.id === id);
+      if (at >= 0) {
+        const head = queue[at];
+        queue.splice(at, 1);
+        head.resolve(parseReply(m[2].trim()));
+        return;
+      }
+      if (m[2] !== 'bye') log('cloak: ' + m[2]);
+      return;
+    }
+    if (t !== 'bye') log('cloak: ' + t);
   }
   function spawnPs() {
     const encoded = encodedScript();
@@ -464,12 +481,18 @@ export function createCloak(opts = {}) {
     if (stopped) return Promise.resolve({ ok: false, reason: 'stopped' });
     if (!child) spawnPs();
     const c = child;
+    const id = ++seq;
     return new Promise((resolve) => {
       let done = false;
       const fin = (r) => { if (!done) { done = true; clearTimeout(tm); resolve(r); } };
-      const tm = setTimeout(() => fin({ ok: false, reason: 'timeout' }), timeoutMs);
-      queue.push({ resolve: fin });
-      try { c.stdin.write(cmd + '\n'); } catch (e) { fin({ ok: false, reason: e.message }); }
+      const tm = setTimeout(() => {
+        // 超时的这条从队列摘掉：它的回复晚到时按序号找不到，直接丢掉
+        const at = queue.findIndex((x) => x.id === id);
+        if (at >= 0) queue.splice(at, 1);
+        fin({ ok: false, reason: 'timeout' });
+      }, timeoutMs);
+      queue.push({ id, resolve: fin });
+      try { c.stdin.write('#' + id + ' ' + cmd + '\n'); } catch (e) { fin({ ok: false, reason: e.message }); }
     });
   }
   function payloadOf(id) {
